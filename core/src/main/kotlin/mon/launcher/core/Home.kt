@@ -60,6 +60,9 @@ data class Change(val home: Home, val focus: Focus)
 
 data class Tile(val packageName: String, val label: String, val logo: Logo)
 
+/** A to Z ignoring case. Apps with the same label keep a fixed order. */
+private val byLabel = compareBy<InstalledApp, String>(String.CASE_INSENSITIVE_ORDER) { it.label }.thenBy { it.packageName }
+
 /** Launcher state and the rules that change it. No UI code. */
 class Home private constructor(
     private val installed: Map<String, InstalledApp>,
@@ -72,9 +75,9 @@ class Home private constructor(
 
     private val tiles: Tiles = tiles ?: run {
         fun tile(app: InstalledApp) = Tile(app.packageName, app.label, logos.logoFor(app))
-        val alphabetical = installed.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+        val alphabetical = installed.values.sortedWith(byLabel)
         Tiles(
-            dock = saved.dock.map { tile(installed.getValue(it)) },
+            dock = saved.dock.mapNotNull { installed[it]?.let(::tile) },
             grid = alphabetical.filter { it.packageName !in saved.hidden }.map(::tile),
             hidden = alphabetical.filter { it.packageName in saved.hidden }.map(::tile),
         )
@@ -132,6 +135,8 @@ class Home private constructor(
     }
 
     fun perform(action: Action, packageName: String, place: Place): Change {
+        // The app can be uninstalled while its menu is open.
+        if (packageName !in installed) return Change(this, homeFocus)
         val dock = saved.dock
         return when (action) {
             Action.AddToDock -> Change(with(dock = dock + packageName), Focus.Grid(packageName))
@@ -192,7 +197,7 @@ class Home private constructor(
         private fun firstRunDock(installed: List<InstalledApp>, preferred: List<String>): List<String> {
             val packages = installed.map { it.packageName }.toSet()
             val picked = preferred.filter { it in packages }.distinct().take(FIRST_RUN_DOCK_SIZE)
-            val rest = installed.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+            val rest = installed.sortedWith(byLabel)
                 .map { it.packageName }
                 .filter { it !in picked }
             return picked + rest.take(FIRST_RUN_DOCK_SIZE - picked.size)
@@ -201,7 +206,7 @@ class Home private constructor(
         private fun create(installed: List<InstalledApp>, saved: SavedState, logos: LogoCatalog): Home {
             val byPkg = installed.associateBy { it.packageName }
             val clean = SavedState(
-                dock = saved.dock.filter { it in byPkg },
+                dock = saved.dock.filter { it in byPkg }.distinct(),
                 hidden = saved.hidden.filterTo(LinkedHashSet()) { it in byPkg },
                 lastLaunched = saved.lastLaunched?.takeIf { it in byPkg },
                 lastOpened = saved.lastOpened?.takeIf { it in byPkg },

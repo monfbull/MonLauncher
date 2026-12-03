@@ -303,6 +303,30 @@ class HomeTest {
     }
 
     @Test
+    fun `an action on an app that is no longer installed changes nothing`() {
+        val home = homeWithDock("a", "b")
+
+        val change = home.perform(Action.AddToDock, "gone", Place.Grid)
+
+        assertSame(home, change.home)
+        assertEquals(Focus.Dock("a"), change.focus)
+    }
+
+    @Test
+    fun `a saved dock that lists an app twice shows it once`() {
+        val home = Home.start(listOf(app("a"), app("b")), SavedState(dock = listOf("a", "b", "a")), defaults, LogoCatalog())
+
+        assertEquals(listOf("a", "b"), home.dock.map { it.packageName })
+    }
+
+    @Test
+    fun `apps with the same label are ordered by package name`() {
+        val home = Home.start(listOf(app("z", "Settings"), app("a", "Settings")), SavedState(), defaults, LogoCatalog())
+
+        assertEquals(listOf("a", "z"), home.grid.map { it.packageName })
+    }
+
+    @Test
     fun `app info and uninstall leave the launcher state and focus untouched`() {
         val home = homeWithDock("a", "b")
 
