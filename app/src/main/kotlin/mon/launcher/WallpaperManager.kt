@@ -30,7 +30,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -93,7 +92,7 @@ fun WallpaperManager(
     var menuFor by remember { mutableStateOf<File?>(null) }
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
-    val requesters = remember { mutableStateMapOf<String, FocusRequester>() }
+    val requesters = remember { HashMap<String, FocusRequester>() }
     fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
 
     // Focus the current wallpaper when the list first appears.

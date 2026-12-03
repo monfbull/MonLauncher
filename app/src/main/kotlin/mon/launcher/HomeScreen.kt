@@ -52,7 +52,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -166,8 +165,10 @@ fun HomeScreen(
     // Last focused dock app, used when moving Down from the settings button.
     var lastDockApp by remember { mutableStateOf<String?>(null) }
     var screen by remember { mutableStateOf(IntSize.Zero) }
-    val dockFocus = remember { mutableStateMapOf<String, FocusRequester>() }
-    val gridFocus = remember { mutableStateMapOf<String, FocusRequester>() }
+    // Plain maps: nothing observes them, and a state map would recompose every tile that read it
+    // each time a new tile added its requester.
+    val dockFocus = remember { HashMap<String, FocusRequester>() }
+    val gridFocus = remember { HashMap<String, FocusRequester>() }
     val gridState = rememberLazyGridState()
     val hiddenState = rememberLazyGridState()
     val dockState = rememberLazyListState()
