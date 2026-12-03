@@ -78,6 +78,9 @@ class IconPacks(private val context: Context) {
             parser.close()
         }
         return byApp.mapValues { (app, entries) ->
+            // Most apps have one entry. Packs list far more apps than are installed, and each lookup
+            // below asks PackageManager, so only look when there's a choice to make.
+            if (entries.size == 1) return@mapValues entries[0].second
             val launches = (pm.getLeanbackLaunchIntentForPackage(app) ?: pm.getLaunchIntentForPackage(app))?.component?.className
             entries.firstOrNull { (activity, _) -> launches != null && (activity == launches || app + activity == launches) }?.second
                 ?: entries.first().second
