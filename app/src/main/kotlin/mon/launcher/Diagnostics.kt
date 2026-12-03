@@ -77,12 +77,13 @@ object CrashLog {
     private fun record(context: Context, thread: Thread, error: Throwable) {
         val now = System.currentTimeMillis()
         val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
-        // Capture the log now: after a restart only the new process's log is readable.
-        val text = "Crash at ${stamp(now)} on thread \"${thread.name}\"\n${appVersion()}\n\n$trace\n" +
-            "--- Log before the crash ---\n${DiagnosticsReport.recentLog()}"
         val dir = dir(context).apply { mkdirs() }
-        File(dir, "crash-$now.txt").writeText(text)
+        val file = File(dir, "crash-$now.txt")
+        // The trace is saved first, so it's kept even if reading the log fails or never returns.
+        file.writeText("Crash at ${stamp(now)} on thread \"${thread.name}\"\n${appVersion()}\n\n$trace\n")
         reports(context).drop(KEEP).forEach { it.delete() }
+        // Capture the log now: after a restart only the new process's log is readable.
+        file.appendText("--- Log before the crash ---\n${DiagnosticsReport.recentLog()}")
     }
 
     private fun timeOf(file: File) = file.name.removePrefix("crash-").removeSuffix(".txt").toLongOrNull() ?: 0L
