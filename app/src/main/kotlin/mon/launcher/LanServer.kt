@@ -8,6 +8,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -37,6 +38,8 @@ class LanServer(
 
     @Volatile private var socket: ServerSocket? = null
     private val connections = AtomicInteger(0)
+    /** Open connections, so [stop] can end them. */
+    private val clients = ConcurrentHashMap.newKeySet<Socket>()
 
     val address: String?
         get() = if (socket == null) null else lanAddress()?.let { "http://$it:$PORT" }
@@ -66,9 +69,11 @@ class LanServer(
                 // Errors stay inside one connection.
                 // Browsers open spare connections that time out unused.
                 thread(isDaemon = true) {
+                    clients += client
                     try {
                         runCatching { client.use { handle(it) } }
                     } finally {
+                        clients -= client
                         connections.decrementAndGet()
                     }
                 }
@@ -81,9 +86,11 @@ class LanServer(
         return true
     }
 
+    /** Also ends requests in progress: an upload that hasn't finished fails and keeps nothing. */
     fun stop() {
         runCatching { socket?.close() }
         socket = null
+        clients.forEach { runCatching { it.close() } }
     }
 
     private fun handle(client: Socket) {
@@ -99,8 +106,12 @@ class LanServer(
         val method = parts.getOrNull(0).orEmpty()
         val path = parts.getOrNull(1).orEmpty().substringBefore('?')
         val response = handler(Request(method, path, headers, input))
-        respond(out, response)
-        response.after?.invoke()
+        try {
+            respond(out, response)
+        } finally {
+            // Even if the other device left before the reply: the request itself was handled.
+            response.after?.invoke()
+        }
     }
 
     private fun respond(out: OutputStream, response: Response) {
