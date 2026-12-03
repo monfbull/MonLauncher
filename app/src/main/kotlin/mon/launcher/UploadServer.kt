@@ -35,7 +35,7 @@ class UploadServer(
             .getOrDefault("wallpaper.jpg")
         val apply = request.headers["x-apply"] == "1"
         return try {
-            val file = library.save(name, LimitedStream(request.body, length))
+            val file = library.save(name, LimitedStream(request.body, length), expectedBytes = length)
             LanServer.Response.text(200, file.name).let {
                 LanServer.Response(it.code, it.type, it.body) {
                     stop()

@@ -68,8 +68,11 @@ class WallpaperLibrary(private val context: Context) {
 
     fun import(file: File): File = file.inputStream().use { save(file.name, it) }
 
-    /** Throws and keeps nothing if [data] is over [limitBytes] or isn't a readable image. */
-    fun save(name: String, data: InputStream, limitBytes: Long = MAX_BYTES): File {
+    /**
+     * Throws and keeps nothing if [data] is over [limitBytes], isn't a readable image, or ends before
+     * [expectedBytes] (an upload that was cut off).
+     */
+    fun save(name: String, data: InputStream, limitBytes: Long = MAX_BYTES, expectedBytes: Long? = null): File {
         folder.mkdirs()
         val target = uniqueName(safeName(name))
         try {
@@ -83,6 +86,7 @@ class WallpaperLibrary(private val context: Context) {
                     if (total > limitBytes) throw IllegalArgumentException("Image is larger than ${limitBytes / 1_000_000} MB")
                     out.write(buffer, 0, n)
                 }
+                if (expectedBytes != null && total != expectedBytes) throw IllegalArgumentException("The upload was cut off")
             }
             if (!isImage(target)) throw IllegalArgumentException("Not an image the TV can read")
             return target
