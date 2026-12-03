@@ -124,6 +124,8 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(photoPermission), 1)
         }
 
+        // Read now: onResume clears it before the coroutine below gets past its first disk read.
+        val returnWasPending = store.returnPending()
         lifecycleScope.launch {
             val pack = iconPacks.effective(settings.iconPack)
             images.pack = pack
@@ -136,7 +138,7 @@ class MainActivity : ComponentActivity() {
             // If the process died while an app was open, focus that app's tile.
             // After a reboot or a launcher crash, focus the dock.
             val crashedSinceLaunch = CrashLog.lastCrashAt(this@MainActivity) > store.openedAt()
-            val resume = store.openedSinceBoot() && store.returnPending() && !crashedSinceLaunch
+            val resume = store.openedSinceBoot() && returnWasPending && !crashedSinceLaunch
             focusRequest = FocusRequest(if (resume) started.returnFocus else started.homeFocus)
             // The dock, then the whole grid, so the first scroll through the grid doesn't load pictures
             // while it moves. Hidden apps load when their page opens. The dock is asked for again at the
