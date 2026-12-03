@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mon.launcher.core.Action
@@ -130,9 +131,10 @@ class MainActivity : ComponentActivity() {
             val pack = iconPacks.effective(settings.iconPack)
             images.pack = pack
             packagesChangedSinceRead()
-            val catalog = withContext(Dispatchers.IO) { iconPacks.catalog(pack) }
+            // Read together: the home screen waits for both.
+            val catalog = async(Dispatchers.IO) { iconPacks.catalog(pack) }
             val installed = withContext(Dispatchers.IO) { apps.installed() }
-            val started = Home.start(installed, store.load(), DEFAULT_DOCK, catalog)
+            val started = Home.start(installed, store.load(), DEFAULT_DOCK, catalog.await())
             store.save(started.saved)
             home = started
             // If the process died while an app was open, focus that app's tile.
