@@ -4,6 +4,14 @@ import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,13 +30,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import mon.launcher.core.Weather
+import mon.launcher.core.WeatherReading
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Clock in 12- or 24-hour format, with the date in the device locale's order. */
+/**
+ * Clock in 12- or 24-hour format, with the date in the device locale's order.
+ * The weather goes underneath when [weather] is set and recent enough. Until then, [weatherLoading]
+ * shows that it's on its way, e.g. right after turning it on.
+ */
 @Composable
-fun Clock(modifier: Modifier = Modifier) {
+fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var now by remember { mutableStateOf(Date()) }
     LaunchedEffect(Unit) {
@@ -77,17 +91,56 @@ fun Clock(modifier: Modifier = Modifier) {
                 )
             }
         }
-        BasicText(
-            formats.third.format(now),
-            Modifier.padding(top = 2.dp),
-            style = TextStyle(
-                color = Color.White.copy(alpha = 0.8f),
-                fontFamily = Inter,
-                fontWeight = FontWeight.Medium,
-                fontSize = 20.sp,
-                letterSpacing = 0.1.sp,
-                shadow = shadow,
-            ),
+        val small = TextStyle(
+            color = Color.White.copy(alpha = 0.8f),
+            fontFamily = Inter,
+            fontWeight = FontWeight.Medium,
+            fontSize = 20.sp,
+            letterSpacing = 0.1.sp,
+            shadow = shadow,
         )
+        BasicText(formats.third.format(now), Modifier.padding(top = 2.dp), style = small)
+        // Rechecked on every minute tick, so an old reading disappears without a refresh. Uses the real time,
+        // not [now]: that can be up to a minute behind, which would make a brand-new reading look like it's
+        // from the future and hide it until the next tick.
+        val reading = weather?.takeIf { Weather.isShowable(it, System.currentTimeMillis()) }
+        // Only after a second of waiting, so a quick load goes straight to the weather without a flash.
+        val waiting = reading == null && weatherLoading
+        var waitedLong by remember { mutableStateOf(false) }
+        LaunchedEffect(waiting) {
+            waitedLong = false
+            if (waiting) {
+                delay(1_000)
+                waitedLong = true
+            }
+        }
+        if (waiting && waitedLong) {
+            // Same height and gap as the weather line, so nothing moves when the reading arrives.
+            Row(Modifier.padding(top = 10.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                val pulse by rememberInfiniteTransition(label = "weatherLoading").animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 0.7f,
+                    animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                    label = "weatherPulse",
+                )
+                BasicText(
+                    "Loading weather…",
+                    Modifier.graphicsLayer { alpha = pulse },
+                    style = small.copy(color = Color.White),
+                )
+            }
+        }
+        reading?.let { reading ->
+            // A bigger gap than above the date: it belongs to the block, but it's a separate thing.
+            Row(Modifier.padding(top = 10.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                WeatherIcon(reading.sky, Modifier.size(24.dp))
+                BasicText("${Weather.degrees(reading.temperature, fahrenheit)}°", Modifier.padding(start = 8.dp), style = small)
+                BasicText(
+                    "${Weather.degrees(reading.high, fahrenheit)}° / ${Weather.degrees(reading.low, fahrenheit)}°",
+                    Modifier.padding(start = 16.dp),
+                    style = small.copy(color = Color.White.copy(alpha = 0.6f)),
+                )
+            }
+        }
     }
 }

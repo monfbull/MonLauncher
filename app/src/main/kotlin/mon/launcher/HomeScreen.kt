@@ -91,7 +91,10 @@ import mon.launcher.core.Focus
 import mon.launcher.core.Home
 import mon.launcher.core.Place
 import mon.launcher.core.Tile
+import mon.launcher.core.Weather
+import mon.launcher.core.WeatherReading
 import java.io.File
+import java.util.Locale
 
 private object HomeMotion {
     private val settle = FastOutSlowInEasing
@@ -145,6 +148,9 @@ fun HomeScreen(
     onLaunch: (String, Place) -> Unit,
     onAction: (Action, String, Place) -> Unit,
     settings: LauncherSettings,
+    /** Null when the weather is off. */
+    weather: WeatherReading?,
+    weatherLoading: Boolean,
     onSettingsChange: (LauncherSettings) -> Unit,
     wallpapers: WallpaperLibrary,
     onPickWallpaper: (File) -> Unit,
@@ -274,7 +280,10 @@ fun HomeScreen(
             WallpaperLayer(wallpaper?.sharpImage, covered = wallpaperCovered)
 
             Clock(
-                Modifier.align(Alignment.TopEnd)
+                weather = weather,
+                weatherLoading = weatherLoading,
+                fahrenheit = settings.fahrenheit ?: Weather.defaultsToFahrenheit(Locale.getDefault().country),
+                modifier = Modifier.align(Alignment.TopEnd)
                     // Inter's line height puts space above the digits; this lines their tops up with the button.
                     .padding(top = CORNER_TOP - 10.dp, end = CORNER_SIDE),
             )

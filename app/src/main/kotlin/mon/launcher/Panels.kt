@@ -83,6 +83,8 @@ fun GlassPanel(
     onDismiss: () -> Unit,
     /** Off where Back does nothing. */
     backSound: Boolean = true,
+    /** Set to place the panel this far from the top instead of centering it, e.g. to stay above the keyboard. */
+    top: Dp? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sounds = LocalSounds.current
@@ -101,10 +103,11 @@ fun GlassPanel(
                 .onSizeChanged { screen = it }
                 .graphicsLayer { alpha = appear.value }
                 .background(Color.Black.copy(alpha = 0.40f)),
-            contentAlignment = Alignment.Center,
+            contentAlignment = if (top == null) Alignment.Center else Alignment.TopCenter,
         ) {
             Column(
                 Modifier
+                    .padding(top = top ?: 0.dp)
                     .width(width)
                     .graphicsLayer {
                         val scale = 0.96f + 0.04f * appear.value

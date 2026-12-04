@@ -14,16 +14,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mon.launcher.core.Action
 import mon.launcher.core.Focus
 import mon.launcher.core.Home
 import mon.launcher.core.Place
+import mon.launcher.core.Weather
+import mon.launcher.core.WeatherReading
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -34,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var sounds: Sounds
     private lateinit var settingsStore: SettingsStore
     private lateinit var wallpapers: WallpaperLibrary
+    private lateinit var weatherService: WeatherService
 
     private var home by mutableStateOf<Home?>(null)
     private var wallpaper by mutableStateOf<WallpaperImages?>(null)
@@ -42,6 +51,10 @@ class MainActivity : ComponentActivity() {
     /** True while another app or screen covers the launcher. */
     private var leftForApp = false
     private var settings by mutableStateOf(LauncherSettings())
+    /** The latest reading for the chosen city, however old. The clock decides whether it's recent enough. */
+    private var weather by mutableStateOf<WeatherReading?>(null)
+    /** True while a fetch is in progress, so the clock can say so when it has nothing to show yet. */
+    private var weatherLoading by mutableStateOf(false)
     private lateinit var welcome: WelcomeStore
     private var showWelcome by mutableStateOf(false)
     private var wallpaperLoad: Job? = null
@@ -80,6 +93,8 @@ class MainActivity : ComponentActivity() {
         welcome = WelcomeStore(this)
         showWelcome = !welcome.seen
         sounds.settings = settings
+        weatherService = WeatherService(this)
+        weather = settings.weatherCity?.let(weatherService::cached)
 
         setContent {
             CompositionLocalProvider(LocalSounds provides sounds) {
@@ -93,6 +108,8 @@ class MainActivity : ComponentActivity() {
                     onLaunch = ::launch,
                     onAction = ::perform,
                     settings = settings,
+                    weather = weather.takeIf { settings.showsWeather },
+                    weatherLoading = weatherLoading && settings.showsWeather,
                     onSettingsChange = ::changeSettings,
                     wallpapers = wallpapers,
                     onPickWallpaper = { file ->
@@ -124,6 +141,8 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(photoPermission) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(photoPermission), 1)
         }
+
+        keepWeatherFresh()
 
         // Read now: onResume clears it before the coroutine below gets past its first disk read.
         val returnWasPending = store.returnPending()
@@ -214,9 +233,46 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /**
+     * Only while the launcher is on screen, so nothing runs while another app is open. Coming back to
+     * Home with a reading older than [Weather.REFRESH_AFTER_MS] fetches a new one straight away.
+     */
+    private fun keepWeatherFresh() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                snapshotFlow { settings.weatherCity.takeIf { settings.weatherOn } }.collectLatest { city ->
+                    city ?: return@collectLatest
+                    while (true) {
+                        val now = System.currentTimeMillis()
+                        val current = weather
+                        val wait = if (current == null || Weather.needsRefresh(current, now)) {
+                            weatherLoading = true
+                            try {
+                                weather = weatherService.refresh(city)
+                                Weather.REFRESH_AFTER_MS
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // Offline, or the service is down. The last reading stays until it's too old.
+                                logProblem("Couldn't get the weather", e)
+                                Weather.RETRY_AFTER_MS
+                            } finally {
+                                // Also when cancelled: weather turned off, city changed, or the launcher left the screen.
+                                weatherLoading = false
+                            }
+                        } else {
+                            current.fetchedAt + Weather.REFRESH_AFTER_MS - now
+                        }
+                        delay(wait)
+                    }
+                }
+            }
+        }
+    }
+
     /** Resets dock, hidden apps, settings and caches. Wallpaper photos are kept. */
     private fun resetLauncher() {
-        listOf("home", "settings").forEach { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }
+        listOf("home", "settings", WeatherService.PREFS).forEach { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }
         File(filesDir, "wallpaper").deleteRecursively()
         cacheDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
     }
@@ -290,6 +346,8 @@ class MainActivity : ComponentActivity() {
 
     private fun changeSettings(next: LauncherSettings) {
         val packChanged = next.iconPack != settings.iconPack
+        // Before settings changes, so the weather loop restarts with the new city's reading.
+        if (next.weatherCity != settings.weatherCity) weather = next.weatherCity?.let(weatherService::cached)
         settings = next
         sounds.settings = next
         settingsStore.save(next)

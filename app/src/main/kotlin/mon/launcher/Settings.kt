@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import mon.launcher.core.City
 
 data class LauncherSettings(
     val soundsOn: Boolean = true,
@@ -35,7 +36,14 @@ data class LauncherSettings(
     val wallpaper: String? = null,
     /** Icon pack package name. Empty means no pack. Null means never chosen. */
     val iconPack: String? = null,
+    /** Separate from [weatherCity], so turning the weather off keeps the city. */
+    val weatherOn: Boolean = false,
+    val weatherCity: City? = null,
+    /** Null means follow the TV's region. */
+    val fahrenheit: Boolean? = null,
 ) {
+    val showsWeather get() = weatherOn && weatherCity != null
+
     companion object {
         const val MAX_VOLUME = 10
     }
@@ -49,7 +57,22 @@ class SettingsStore(context: Context) {
         soundVolume = prefs.getInt(SOUND_VOLUME, LauncherSettings().soundVolume),
         wallpaper = prefs.getString(WALLPAPER, null),
         iconPack = if (prefs.contains(ICON_PACK)) prefs.getString(ICON_PACK, "") else null,
+        weatherOn = prefs.getBoolean(WEATHER_ON, false),
+        weatherCity = loadCity(),
+        fahrenheit = if (prefs.contains(FAHRENHEIT)) prefs.getBoolean(FAHRENHEIT, false) else null,
     )
+
+    private fun loadCity(): City? {
+        val latitude = prefs.getString(CITY_LATITUDE, null)?.toDoubleOrNull() ?: return null
+        val longitude = prefs.getString(CITY_LONGITUDE, null)?.toDoubleOrNull() ?: return null
+        return City(
+            name = prefs.getString(CITY_NAME, null) ?: return null,
+            region = prefs.getString(CITY_REGION, "").orEmpty(),
+            country = prefs.getString(CITY_COUNTRY, "").orEmpty(),
+            latitude = latitude,
+            longitude = longitude,
+        )
+    }
 
     fun save(settings: LauncherSettings) {
         prefs.edit()
@@ -58,6 +81,19 @@ class SettingsStore(context: Context) {
             .putString(WALLPAPER, settings.wallpaper)
             .apply {
                 if (settings.iconPack == null) remove(ICON_PACK) else putString(ICON_PACK, settings.iconPack)
+                putBoolean(WEATHER_ON, settings.weatherOn)
+                if (settings.fahrenheit == null) remove(FAHRENHEIT) else putBoolean(FAHRENHEIT, settings.fahrenheit)
+                val city = settings.weatherCity
+                if (city == null) {
+                    listOf(CITY_NAME, CITY_REGION, CITY_COUNTRY, CITY_LATITUDE, CITY_LONGITUDE).forEach(::remove)
+                } else {
+                    putString(CITY_NAME, city.name)
+                    putString(CITY_REGION, city.region)
+                    putString(CITY_COUNTRY, city.country)
+                    // Strings, because SharedPreferences has no doubles.
+                    putString(CITY_LATITUDE, city.latitude.toString())
+                    putString(CITY_LONGITUDE, city.longitude.toString())
+                }
             }
             .apply()
     }
@@ -67,6 +103,13 @@ class SettingsStore(context: Context) {
         const val SOUND_VOLUME = "sound_volume"
         const val WALLPAPER = "wallpaper"
         const val ICON_PACK = "icon_pack"
+        const val WEATHER_ON = "weather_on"
+        const val FAHRENHEIT = "fahrenheit"
+        const val CITY_NAME = "weather_city_name"
+        const val CITY_REGION = "weather_city_region"
+        const val CITY_COUNTRY = "weather_city_country"
+        const val CITY_LATITUDE = "weather_city_latitude"
+        const val CITY_LONGITUDE = "weather_city_longitude"
     }
 }
 
@@ -89,6 +132,8 @@ fun SettingsPanel(
     val context = LocalContext.current
     var showDiagnostics by remember { mutableStateOf(false) }
     var showIconPacks by remember { mutableStateOf(false) }
+    var showWeather by remember { mutableStateOf(false) }
+    var showCitySearch by remember { mutableStateOf(false) }
     val iconPacks = remember { IconPacks(context) }
     // Looked up off the main thread, and again only when the choice changes. Null until loaded.
     val iconPackName by produceState<String?>(null, settings.iconPack) {
@@ -139,10 +184,34 @@ fun SettingsPanel(
             BasicText("Icon pack", style = PanelText.row)
             BasicText("${iconPackName.orEmpty()}  ›", style = PanelText.value, maxLines = 1)
         }
+        PanelRow(
+            remember { FocusRequester() },
+            onSelect = {
+                when {
+                    settings.showsWeather -> showWeather = true
+                    // Turned on by picking a city. Cancelling the search leaves it off.
+                    settings.weatherCity == null -> showCitySearch = true
+                    else -> onChange(settings.copy(weatherOn = true))
+                }
+            },
+        ) {
+            BasicText("Weather", style = PanelText.row)
+            BasicText(if (settings.showsWeather) "On  ›" else "Off", style = PanelText.value)
+        }
         PanelRow(remember { FocusRequester() }, onSelect = { showDiagnostics = true }) {
             BasicText("About & diagnostics", style = PanelText.row)
             BasicText("${BuildConfig.VERSION_NAME}  ›", style = PanelText.value)
         }
+    }
+    if (showWeather) WeatherPanel(settings, onChange, onDismiss = { showWeather = false })
+    if (showCitySearch) {
+        CitySearchPanel(
+            onPick = { city ->
+                onChange(settings.copy(weatherOn = true, weatherCity = city))
+                showCitySearch = false
+            },
+            onDismiss = { showCitySearch = false },
+        )
     }
     if (showDiagnostics) DiagnosticsPanel(onShowWelcome = onShowWelcome, onDismiss = { showDiagnostics = false })
     if (showIconPacks) {
