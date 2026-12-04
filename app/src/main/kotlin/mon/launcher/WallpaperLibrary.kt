@@ -24,6 +24,14 @@ val photoPermission: String =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) android.Manifest.permission.READ_MEDIA_IMAGES
     else android.Manifest.permission.READ_EXTERNAL_STORAGE
 
+/** Where video wallpapers' glass frames are kept. See [BlurTrack]. */
+fun blurTrackRoot(context: Context) = File(context.filesDir, "wallpaper-track")
+
+/** Android 13 and later split reading videos from reading images. */
+val mediaPermissions: List<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) listOf(photoPermission, android.Manifest.permission.READ_MEDIA_VIDEO)
+    else listOf(photoPermission)
+
 /**
  * Wallpapers live in app storage, so deleting needs no extra permission.
  * Uninstalling the launcher removes them.
@@ -58,7 +66,7 @@ class WallpaperLibrary(private val context: Context) {
     /** Newest first. */
     fun list(): List<File> = images(folder, depth = 1).sortedByDescending { it.lastModified() }
 
-    /** Skips images already in the library (same name and size). */
+    /** Skips files already in the library (same name and size). */
     fun inDownloads(): List<File> {
         val have = list().map { it.name to it.length() }.toSet()
         return images(downloads, depth = 3)
@@ -69,12 +77,17 @@ class WallpaperLibrary(private val context: Context) {
     fun import(file: File): File = file.inputStream().use { save(file.name, it) }
 
     /**
-     * Throws and keeps nothing if [data] is over [limitBytes], isn't a readable image, or ends before
-     * [expectedBytes] (an upload that was cut off).
+     * Throws and keeps nothing if [data] is too large, isn't a readable image or a video this TV can play,
+     * or ends before [expectedBytes] (an upload that was cut off).
      */
-    fun save(name: String, data: InputStream, limitBytes: Long = MAX_BYTES, expectedBytes: Long? = null): File {
+    enum class Step { Converting, Glass }
+
+    /** [onStep]: what's being done to a video after it's saved, and how far along (0..1). */
+    fun save(name: String, data: InputStream, expectedBytes: Long? = null, onStep: (Step, Float) -> Unit = { _, _ -> }): File {
         folder.mkdirs()
         val target = uniqueName(safeName(name))
+        val video = isVideoFile(target)
+        val limitBytes = if (video) MAX_VIDEO_BYTES else MAX_BYTES
         try {
             target.outputStream().use { out ->
                 val buffer = ByteArray(64 * 1024)
@@ -83,16 +96,42 @@ class WallpaperLibrary(private val context: Context) {
                     val n = data.read(buffer)
                     if (n < 0) break
                     total += n
-                    if (total > limitBytes) throw IllegalArgumentException("Image is larger than ${limitBytes / 1_000_000} MB")
+                    if (total > limitBytes) throw IllegalArgumentException("${if (video) "Video" else "Image"} is larger than ${limitBytes / 1_000_000} MB")
                     out.write(buffer, 0, n)
                 }
                 if (expectedBytes != null && total != expectedBytes) throw IllegalArgumentException("The upload was cut off")
             }
-            if (!isImage(target)) throw IllegalArgumentException("Not an image the TV can read")
-            return target
+            if (video) checkVideo(target)
+            else if (!isImage(target)) throw IllegalArgumentException("Not an image the TV can read")
+            if (!video) return target
+            val result = if (needsConversion(target)) convert(target) { onStep(Step.Converting, it) } else target
+            // The glass frames are made now, so the glass follows the video from the first time it plays.
+            // If this fails, they're made again when the video is shown.
+            videoDurationMs(result)?.let { duration ->
+                BlurTrack.load(blurTrackRoot(context), result, duration) { onStep(Step.Glass, it) }
+            }
+            return result
         } catch (e: Exception) {
             target.delete()
             throw e
+        }
+    }
+
+    /** Replaces [original] with a 1080p copy. See [convertVideo]. */
+    private fun convert(original: File, onProgress: (Float) -> Unit): File {
+        val temp = File(context.cacheDir, "converting.mp4")
+        try {
+            temp.delete()
+            onProgress(0f)
+            convertVideo(context, original, temp, onProgress)
+            val result = uniqueName(original.nameWithoutExtension + ".mp4")
+            if (!temp.renameTo(result)) {
+                temp.copyTo(result, overwrite = true)
+            }
+            original.delete()
+            return result
+        } finally {
+            temp.delete()
         }
     }
 
@@ -126,6 +165,10 @@ class WallpaperLibrary(private val context: Context) {
     private fun mimeType(file: File) = when (file.extension.lowercase()) {
         "png" -> "image/png"
         "webp" -> "image/webp"
+        "mp4", "m4v" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
         else -> "image/jpeg"
     }
 
@@ -164,7 +207,8 @@ class WallpaperLibrary(private val context: Context) {
 
     /** Thumbnails are shown at 16:9, so they're decoded straight to that shape: nothing visible is lost. */
     private fun decodeSmall(file: File): Bitmap? =
-        decodeScreenSized(file, PixelSize(THUMB_WIDTH, THUMB_WIDTH * 9 / 16), MAX_DECODE_PIXELS)
+        if (isVideoFile(file)) videoFrame(file, 0, THUMB_WIDTH, THUMB_WIDTH * 9 / 16)
+        else decodeScreenSized(file, PixelSize(THUMB_WIDTH, THUMB_WIDTH * 9 / 16), MAX_DECODE_PIXELS)
 
     private fun images(dir: File, depth: Int): List<File> {
         if (depth <= 0) return emptyList()
@@ -211,9 +255,10 @@ class WallpaperLibrary(private val context: Context) {
          */
         @OptIn(ExperimentalCoroutinesApi::class)
         val THUMBNAIL_DECODER = Dispatchers.IO.limitedParallelism(2)
-        val EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
+        val EXTENSIONS = setOf("jpg", "jpeg", "png", "webp") + VIDEO_EXTENSIONS
         const val THUMB_WIDTH = 480
         const val MAX_BYTES = 60_000_000L
+        const val MAX_VIDEO_BYTES = 200_000_000L
         const val SEEDED = "seeded_default"
         const val DEFAULT_NAME = "default.jpg"
     }

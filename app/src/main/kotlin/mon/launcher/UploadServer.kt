@@ -5,12 +5,30 @@ import java.io.File
 import java.io.InputStream
 import java.net.URLDecoder
 
-/** Stops after the first upload. [onUploaded] runs on a background thread. */
+/**
+ * [received] equals [total] once the whole file is in and it's being checked.
+ * [step] is set while a video is prepared after that, [done] (0..1) says how far.
+ */
+class UploadProgress(
+    val name: String,
+    val received: Long,
+    val total: Long,
+    val step: WallpaperLibrary.Step? = null,
+    val done: Float = 0f,
+) {
+    val checking get() = received >= total && step == null
+}
+
+/** Stops after the first upload. [onUploaded] and [onRejected] run on a background thread. */
 class UploadServer(
     private val library: WallpaperLibrary,
     /** Blurred wallpaper PNG for the page background, or null. */
     private val backdrop: () -> ByteArray?,
     private val onUploaded: (file: File, apply: Boolean) -> Unit,
+    /** A file was refused, with the reason the phone also gets. The server keeps waiting for another. */
+    private val onRejected: (reason: String) -> Unit = {},
+    /** While a file arrives and is checked, for the TV's loading screen. */
+    private val onProgress: (UploadProgress) -> Unit = {},
 ) {
     private val server = LanServer { request ->
         when {
@@ -35,8 +53,26 @@ class UploadServer(
         val name = runCatching { URLDecoder.decode(request.headers["x-filename"] ?: "wallpaper.jpg", "UTF-8") }
             .getOrDefault("wallpaper.jpg")
         val apply = request.headers["x-apply"] == "1"
+        onProgress(UploadProgress(name, 0, length))
+        var reported = 0L
+        val body = LimitedStream(request.body, length) { received ->
+            // About every 1%, and once more when everything is in and the check starts.
+            if (received == length || received - reported >= length / 100) {
+                reported = received
+                onProgress(UploadProgress(name, received, length))
+            }
+        }
         return try {
-            val file = library.save(name, LimitedStream(request.body, length), expectedBytes = length)
+            var lastStep: WallpaperLibrary.Step? = null
+            var lastDone = -1f
+            val file = library.save(name, body, expectedBytes = length) { step, done ->
+                // About every 1%, so the TV isn't redrawn for every frame.
+                if (step != lastStep || done - lastDone >= 0.01f) {
+                    lastStep = step
+                    lastDone = done
+                    onProgress(UploadProgress(name, length, length, step, done))
+                }
+            }
             LanServer.Response.text(200, file.name).let {
                 LanServer.Response(it.code, it.type, it.body) {
                     stop()
@@ -45,17 +81,23 @@ class UploadServer(
             }
         } catch (e: Exception) {
             logProblem("Wallpaper upload rejected: ${e.message}")
+            onRejected(e.message ?: "Upload failed")
             LanServer.Response.text(400, e.message ?: "Upload failed")
         }
     }
 
-    /** Reads at most [remaining] bytes of the request body. */
-    private class LimitedStream(private val input: InputStream, private var remaining: Long) : InputStream() {
-        override fun read(): Int = if (remaining <= 0) -1 else input.read().also { if (it >= 0) remaining-- }
+    /** Reads at most [length] bytes of the request body. [onRead] gets the total read so far. */
+    private class LimitedStream(
+        private val input: InputStream,
+        private val length: Long,
+        private val onRead: (Long) -> Unit,
+    ) : InputStream() {
+        private var remaining = length
+        override fun read(): Int = if (remaining <= 0) -1 else input.read().also { if (it >= 0) { remaining--; onRead(length - remaining) } }
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (remaining <= 0) return -1
             val n = input.read(b, off, minOf(len.toLong(), remaining).toInt())
-            if (n > 0) remaining -= n
+            if (n > 0) { remaining -= n; onRead(length - remaining) }
             return n
         }
     }
@@ -112,8 +154,9 @@ class UploadServer(
   .tile:hover::after, .tile:focus-visible::after, .tile.over::after { opacity: 1; }
   .tile .label { text-align: center; }
   .tile .label b { display: block; font-size: 18px; font-weight: 500; }
-  .tile .label span { color: var(--dim); font-size: 14px; }
-  .tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .tile .label span { display: block; color: var(--dim); font-size: 14px; padding: 0 16px; }
+  .tile .label span.error { color: #ff9f97; font-size: 15px; margin: 4px 0; }
+  .tile img, .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .tile.has-photo { cursor: default; }
   .tile.has-photo:hover { transform: none; box-shadow: 0 3px 10px rgba(0,0,0,.3); }
   .tile.has-photo::after { opacity: 0 !important; }
@@ -164,9 +207,9 @@ class UploadServer(
     </div>
 
     <button class="tile" id="pick" type="button">
-      <div class="label" id="label"><b>Choose a photo</b><span>Landscape photos look best</span></div>
+      <div class="label" id="label"><b>Choose a photo or video</b><span>Landscape looks best. Videos: up to 1 minute and 200 MB, no sound.</span></div>
     </button>
-    <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+    <input id="file" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv,.m4v" hidden>
 
     <div class="row" id="applyRow">
       <span>Set as wallpaper</span>
@@ -174,7 +217,7 @@ class UploadServer(
     </div>
 
     <div class="status" id="status">
-      <div class="note">The photo is saved to the TV's wallpapers. This page closes on the TV once it arrives.</div>
+      <div class="note">It's saved to the TV's wallpapers. This page closes on the TV once it arrives.</div>
     </div>
   </main>
 
@@ -205,9 +248,11 @@ class UploadServer(
 
   function send(f) {
     sending = true;
-    var preview = document.createElement("img");
+    var isVideo = (f.type || "").indexOf("video/") === 0 || /\.(mp4|m4v|mov|webm|mkv)$/i.test(f.name);
+    var preview = document.createElement(isVideo ? "video" : "img");
     preview.src = URL.createObjectURL(f);
-    preview.alt = "";
+    if (isVideo) { preview.muted = true; preview.loop = true; preview.autoplay = true; preview.setAttribute("playsinline", ""); }
+    else preview.alt = "";
     pick.classList.add("has-photo");
     document.getElementById("label").hidden = true;
     pick.appendChild(preview);
@@ -218,6 +263,7 @@ class UploadServer(
     x.open("POST", "upload");
     x.setRequestHeader("X-Filename", encodeURIComponent(f.name));
     x.setRequestHeader("X-Apply", apply ? "1" : "0");
+    x.upload.onload = function () { document.getElementById("what").textContent = "Checking on the TV… Videos are prepared for the TV, which can take a minute or two."; };
     x.upload.onprogress = function (e) {
       if (e.lengthComputable) document.getElementById("fill").style.width = (e.loaded / e.total * 100) + "%";
     };
@@ -228,7 +274,8 @@ class UploadServer(
         done.innerHTML = "<b>Sent to your TV</b><span>" + (apply ? "It's your wallpaper now" : "Saved to your wallpapers") + "</span>";
         pick.appendChild(done);
         requestAnimationFrame(function () { done.classList.add("on"); });
-        show('<div class="note">The upload page is now closed on the TV. You can close this tab.</div>');
+        show('<div class="note">The upload page is now closed on the TV. You can close this tab.' +
+          (isVideo ? ' The TV shows the first frame, then starts the video. The dock glass follows the video after a minute or so.' : '') + '</div>');
       } else { failed(x.responseText || "The TV couldn't use that file."); }
     };
     x.onerror = function () { failed("Couldn't reach the TV. Is the upload screen still open on it?"); };
@@ -238,11 +285,13 @@ class UploadServer(
   function failed(message) {
     sending = false;
     pick.classList.remove("has-photo");
-    var img = pick.querySelector("img"); if (img) img.remove();
-    document.getElementById("label").hidden = false;
+    var img = pick.querySelector("img, video"); if (img) img.remove();
+    var label = document.getElementById("label");
+    label.innerHTML = '<b>The TV couldn’t use that file</b><span class="error">' + esc(message) + '</span><span>Choose another one</span>';
+    label.hidden = false;
     applyRow.hidden = false;
     file.value = "";
-    show('<div class="note error">' + esc(message) + '</div>');
+    show('<div class="note">Nothing was saved on the TV.</div>');
   }
 </script>
 </body>

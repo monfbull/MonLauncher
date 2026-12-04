@@ -37,6 +37,8 @@ data class LauncherSettings(
     val wallpaper: String? = null,
     /** Icon pack package name. Empty means no pack. Null means never chosen. */
     val iconPack: String? = null,
+    /** Off: a video wallpaper shows its first frame, still. */
+    val videoWallpapers: Boolean = true,
     /** Separate from [weatherCity], so turning the weather off keeps the city. */
     val weatherOn: Boolean = false,
     val weatherCity: City? = null,
@@ -58,6 +60,7 @@ class SettingsStore(context: Context) {
         soundVolume = prefs.getInt(SOUND_VOLUME, LauncherSettings().soundVolume),
         wallpaper = prefs.getString(WALLPAPER, null),
         iconPack = if (prefs.contains(ICON_PACK)) prefs.getString(ICON_PACK, "") else null,
+        videoWallpapers = prefs.getBoolean(VIDEO_WALLPAPERS, true),
         weatherOn = prefs.getBoolean(WEATHER_ON, false),
         weatherCity = loadCity(),
         fahrenheit = if (prefs.contains(FAHRENHEIT)) prefs.getBoolean(FAHRENHEIT, false) else null,
@@ -80,6 +83,7 @@ class SettingsStore(context: Context) {
             .putBoolean(SOUNDS_ON, settings.soundsOn)
             .putInt(SOUND_VOLUME, settings.soundVolume)
             .putString(WALLPAPER, settings.wallpaper)
+            .putBoolean(VIDEO_WALLPAPERS, settings.videoWallpapers)
             .apply {
                 if (settings.iconPack == null) remove(ICON_PACK) else putString(ICON_PACK, settings.iconPack)
                 putBoolean(WEATHER_ON, settings.weatherOn)
@@ -104,6 +108,7 @@ class SettingsStore(context: Context) {
         const val SOUND_VOLUME = "sound_volume"
         const val WALLPAPER = "wallpaper"
         const val ICON_PACK = "icon_pack"
+        const val VIDEO_WALLPAPERS = "video_wallpapers"
         const val WEATHER_ON = "weather_on"
         const val FAHRENHEIT = "fahrenheit"
         const val CITY_NAME = "weather_city_name"
@@ -201,6 +206,10 @@ fun SettingsPanel(
         PanelRow(remember { FocusRequester() }, onSelect = onOpenWallpapers) {
             BasicText("Wallpaper", style = PanelText.row)
             BasicText("›", style = PanelText.value)
+        }
+        PanelRow(remember { FocusRequester() }, onSelect = { onChange(settings.copy(videoWallpapers = !settings.videoWallpapers)) }) {
+            BasicText("Play video wallpapers", style = PanelText.row)
+            BasicText(if (settings.videoWallpapers) "On" else "Off", style = PanelText.value)
         }
         PanelRow(remember { FocusRequester() }, onSelect = { showIconPacks = true }) {
             BasicText("Icon pack", style = PanelText.row)

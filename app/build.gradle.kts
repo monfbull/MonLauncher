@@ -76,6 +76,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("com.google.zxing:core:3.5.3") // QR codes
+    implementation("androidx.media3:media3-exoplayer:1.6.1") // video wallpapers
+    // Converts videos above 1080p to 1080p at upload, on the TV.
+    implementation("androidx.media3:media3-transformer:1.6.1")
+    implementation("androidx.media3:media3-effect:1.6.1")
 }
 
 // Saves R8's mapping to release-mappings/<version>/ (gitignored).

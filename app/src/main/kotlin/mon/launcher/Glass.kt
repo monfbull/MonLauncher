@@ -38,7 +38,10 @@ private val vivid = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturatio
 /** Reused across draws. See [shadowCard]. */
 private val glassClip = Path()
 
-/** Frosted glass: the blurred wallpaper, lined up with the screen behind this element. */
+/**
+ * Frosted glass: the blurred wallpaper, lined up with the screen behind this element.
+ * Over a playing video wallpaper, the light glass follows the video (see [LiveGlass]).
+ */
 fun Modifier.dockGlass(
     backdrop: ImageBitmap?,
     screen: IntSize,
@@ -47,12 +50,17 @@ fun Modifier.dockGlass(
     tint: Float = 0.18f,
 ): Modifier = composed {
     var origin by remember { mutableStateOf(Offset.Zero) }
+    // Only the light glass follows the video. Panels use the heavy blur over a paused video.
+    val live = LocalLiveGlass.current?.takeIf { backdrop != null && backdrop === LocalWallpaper.current?.glassImage }
     onGloballyPositioned { origin = it.positionInRoot() }.drawBehind {
         val radius = CornerRadius(corner.toPx().coerceAtMost(size.height / 2))
         glassClip.reset()
         glassClip.addRoundRect(RoundRect(0f, 0f, size.width, size.height, radius))
         clipPath(glassClip) {
-            if (backdrop != null && screen != IntSize.Zero) {
+            val frame = live?.frame
+            if (frame != null && screen != IntSize.Zero) {
+                drawImage(frame, dstOffset = IntOffset(-origin.x.toInt(), -origin.y.toInt()), dstSize = screen, colorFilter = vivid)
+            } else if (backdrop != null && screen != IntSize.Zero) {
                 drawImage(
                     backdrop,
                     dstOffset = IntOffset(-origin.x.toInt(), -origin.y.toInt()),
