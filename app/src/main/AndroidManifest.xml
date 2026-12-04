@@ -6,6 +6,8 @@
 
     <!-- Wallpaper imports from Download. Android 13+ uses READ_MEDIA_IMAGES; 12 and older use READ_EXTERNAL_STORAGE. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Video wallpaper imports from Download, Android 13+. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- For the local web pages: wallpaper upload and diagnostics. -->
     <uses-permission android:name="android.permission.INTERNET" />

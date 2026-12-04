@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -126,7 +127,7 @@ fun WallpaperManager(
                     Column {
                         BasicText("Wallpaper", style = titleStyle)
                         BasicText(
-                            "Pick one to use it. Hold OK on one of yours to save a copy or delete it.",
+                            "Pick a photo or video to use it. Hold OK on one of yours to save a copy or delete it.",
                             Modifier.padding(top = 4.dp),
                             style = noteStyle,
                         )
@@ -254,7 +255,7 @@ private fun Thumbnail(
 ) {
     val image by produceState<ImageBitmap?>(null, file) { value = library.thumbnail(file) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        PhotoTile(image, file.name, THUMB, requester, onClick, onLongPress)
+        PhotoTile(image, file.name, THUMB, requester, onClick, onLongPress, video = isVideoFile(file))
         // Label below the thumbnail, not a mark on it, so it isn't confused with focus.
         Row(
             Modifier.height(CAPTION).padding(top = 10.dp),
@@ -289,6 +290,38 @@ fun QrCode(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** Shown on the TV while a file arrives from the phone, then while it's checked. */
+@Composable
+private fun UploadProgressPanel(progress: UploadProgress, onDismiss: () -> Unit) {
+    val step = progress.step
+    val title = when {
+        step == WallpaperLibrary.Step.Converting -> "Converting to 1080p"
+        step == WallpaperLibrary.Step.Glass -> "Preparing the glass"
+        progress.checking -> "Checking"
+        else -> "Receiving"
+    }
+    GlassPanel(title, width = 680.dp, onDismiss = onDismiss) {
+        PanelNote(progress.name, Modifier.padding(top = 4.dp), style = PanelText.heading)
+        val fraction = if (step != null) progress.done
+            else if (progress.total > 0) (progress.received.toFloat() / progress.total).coerceIn(0f, 1f) else 0f
+        Box(
+            Modifier.padding(horizontal = 14.dp, vertical = 14.dp).fillMaxWidth().height(6.dp)
+                .clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.18f)),
+        ) {
+            Box(Modifier.fillMaxWidth(fraction).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
+        }
+        PanelNote(
+            when {
+                step == WallpaperLibrary.Step.Converting ->
+                    "${(progress.done * 100).toInt()}%. Smaller videos play more smoothly and leave memory for your apps."
+                step == WallpaperLibrary.Step.Glass -> "${(progress.done * 100).toInt()}%. So the dock's glass can follow the video."
+                progress.checking -> "Making sure the TV can show it…"
+                else -> "${progress.received / 1_000_000} of ${progress.total / 1_000_000} MB"
+            },
+        )
+    }
+}
+
 @Composable
 private fun UploadPanel(
     library: WallpaperLibrary,
@@ -297,12 +330,17 @@ private fun UploadPanel(
 ) {
     val wallpaper = LocalWallpaper.current
     val context = LocalContext.current
+    var rejected by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableStateOf<UploadProgress?>(null) }
     val server = remember {
         UploadServer(
             library,
             // Tiny, so it only gives the page its colors.
             backdrop = { wallpaper?.heavy?.let { png -> ByteArrayOutputStream().also { png.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray() } },
             onUploaded = onUploaded,
+            // Shown here too: the phone page may be closed or asleep by the time the TV refuses the file.
+            onRejected = { reason -> rejected = reason; progress = null },
+            onProgress = { progress = it },
         )
     }
     var address by remember { mutableStateOf<String?>(null) }
@@ -316,12 +354,17 @@ private fun UploadPanel(
         delay(LAN_PAGE_MINUTES * 60_000L)
         onDismiss()
     }
+    progress?.let {
+        UploadProgressPanel(it, onDismiss)
+        return
+    }
     LanAddressPanel(
         title = "Upload a wallpaper",
         address = address,
         failed = !started,
         instructions = "Scan with a phone camera, or on any phone or computer on the same Wi-Fi open:",
-        footer = "Waiting for a photo… This closes by itself once it arrives. Back cancels.",
+        footer = rejected?.let { "Couldn't use the last file: $it Send another one, or press Back." }
+            ?: "Waiting for a photo or video… This closes by itself once it arrives. Back cancels.",
         onDismiss = onDismiss,
     )
 }
