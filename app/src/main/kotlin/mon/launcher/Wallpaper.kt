@@ -69,22 +69,29 @@ object Wallpaper {
     private const val CACHE_FORMAT = 2
 
     /**
-     * Returns null if [file] can't be read.
-     * Results are cached under [cacheRoot]. Decoding and blurring a large photo takes seconds.
+     * The pictures, and for a newly processed wallpaper, [saveToCache] to call after showing them.
      */
-    fun load(cacheRoot: File, file: File): WallpaperImages? {
+    class Loaded(val images: WallpaperImages, val saveToCache: (() -> Unit)?)
+
+    /**
+     * Returns null if [file] can't be read.
+     * Results are cached under [cacheRoot]. Decoding and blurring a large photo takes seconds, and
+     * writing the cache takes a while too, so a new wallpaper is shown first and saved after.
+     */
+    fun load(cacheRoot: File, file: File): Loaded? {
         if (!file.canRead()) return null
         val version = wallpaperVersion(file)
         // The processing format is part of the key, so pictures cached before a change are made again.
         val stamp = "$version#$CACHE_FORMAT"
         val dir = File(cacheRoot, Integer.toHexString(stamp.hashCode()))
-        readCache(dir, stamp, version)?.let { dir.setLastModified(System.currentTimeMillis()); return it }
+        readCache(dir, stamp, version)?.let { dir.setLastModified(System.currentTimeMillis()); return Loaded(it, null) }
         val fresh = decode(file) ?: return null
-        runCatching {
-            writeCache(dir, stamp, fresh)
-            prune(cacheRoot)
+        return Loaded(fresh.toImages(version)) {
+            runCatching {
+                writeCache(dir, stamp, fresh)
+                prune(cacheRoot)
+            }.onFailure { logProblem("Couldn't cache wallpaper ${file.name}", it) }
         }
-        return fresh.toImages(version)
     }
 
     private fun prune(cacheRoot: File) {

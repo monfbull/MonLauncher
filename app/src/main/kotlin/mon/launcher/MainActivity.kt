@@ -60,6 +60,8 @@ class MainActivity : ComponentActivity() {
     private var wallpaperLoad: Job? = null
     /** Stops the same wallpaper from loading twice. */
     private var wallpaperLoading: String? = null
+    /** Versions of wallpapers that couldn't be shown, so they aren't tried on every return to Home. */
+    private val brokenWallpapers = HashSet<String>()
     /** When true, the lateinit fields are not set. */
     private var recovering = false
 
@@ -312,30 +314,43 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshWallpaper() {
         lifecycleScope.launch {
-            val file = withContext(Dispatchers.IO) { chosenWallpaper() }
-            val version = file?.let { withContext(Dispatchers.IO) { wallpaperVersion(it) } }
+            val candidates = withContext(Dispatchers.IO) { wallpaperCandidates() }
+            val version = candidates.firstOrNull()?.second
             if (version == wallpaper?.version || (version != null && version == wallpaperLoading)) return@launch
             wallpaperLoad?.cancel()
             wallpaperLoading = version
             wallpaperLoad = launch {
-                val loaded = file?.let {
-                    withContext(Dispatchers.Default) {
-                        runCatching { Wallpaper.load(File(filesDir, "wallpaper"), it) }
-                            .onFailure { e -> logProblem("Couldn't load wallpaper ${it.name}", e) }
+                // The chosen one, else the next that works. A broken one is remembered and skipped.
+                for ((file, fileVersion) in candidates) {
+                    val loaded = withContext(Dispatchers.Default) {
+                        runCatching { Wallpaper.load(File(filesDir, "wallpaper"), file) }
+                            .onFailure { e -> logProblem("Couldn't load wallpaper ${file.name}", e) }
                             .getOrNull()
                     }
+                    if (loaded == null) {
+                        logProblem("Wallpaper ${file.name} couldn't be shown")
+                        brokenWallpapers += fileVersion
+                        continue
+                    }
+                    wallpaper = loaded.images
+                    wallpaperLoading = null
+                    loaded.saveToCache?.let { withContext(Dispatchers.IO) { it() } }
+                    return@launch
                 }
-                if (file != null && loaded == null) logProblem("Wallpaper ${file.name} couldn't be shown")
-                wallpaper = loaded
+                wallpaper = null
                 wallpaperLoading = null
             }
         }
     }
 
-    private fun chosenWallpaper(): File? {
+    /** The chosen wallpaper first, then the rest of the library, without ones that couldn't be shown. */
+    private fun wallpaperCandidates(): List<Pair<File, String>> {
         wallpapers.seedDefault()
-        return settings.wallpaper?.let { File(wallpapers.folder, it) }?.takeIf { it.exists() }
-            ?: wallpapers.list().firstOrNull()
+        val chosen = settings.wallpaper?.let { File(wallpapers.folder, it) }?.takeIf { it.exists() }
+        return (listOfNotNull(chosen) + wallpapers.list())
+            .distinct()
+            .map { it to wallpaperVersion(it) }
+            .filter { it.second !in brokenWallpapers }
     }
 
     private fun launch(packageName: String, place: Place) {
