@@ -81,12 +81,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import mon.launcher.core.Action
-import mon.launcher.core.DockMove
+import mon.launcher.core.TileMove
 import mon.launcher.core.Focus
 import mon.launcher.core.Home
 import mon.launcher.core.Place
@@ -168,7 +169,10 @@ fun HomeScreen(
     wallpapers: WallpaperLibrary,
     onPickWallpaper: (File) -> Unit,
     onWallpapersChanged: () -> Unit,
-    onReorderDock: (List<String>) -> Unit,
+    /** A finished move on the dock, the grid or the hidden page. */
+    onReorder: (TileMove) -> Unit,
+    /** Back to A to Z on the grid and the hidden page. */
+    onSortApps: () -> Unit,
     showWelcome: Boolean,
     onShowWelcome: () -> Unit,
     onWelcomeDone: () -> Unit,
@@ -219,9 +223,18 @@ fun HomeScreen(
     // Back does nothing on the home screen. Overlays add their own handlers.
     BackHandler {}
 
-    // Dock move mode: Left/Right reorder, OK saves, Back or Home cancels.
+    // Move mode, on the dock, the grid or the hidden page: arrows reorder, OK saves, Back or Home cancels.
     val sounds = LocalSounds.current
-    var moving by remember { mutableStateOf<DockMove?>(null) }
+    var moving by remember { mutableStateOf<TileMove?>(null) }
+    fun moveTo(next: TileMove) {
+        if (next != moving) sounds?.stepped()
+        moving = next
+    }
+    fun finishMove() {
+        moving?.let(onReorder)
+        sounds?.clicked()
+        moving = null
+    }
     BackHandler(enabled = moving != null) {
         sounds?.backed()
         moving = null
@@ -316,7 +329,12 @@ fun HomeScreen(
 
     LaunchedEffect(moving?.order) {
         val move = moving ?: return@LaunchedEffect
-        dockState.reveal(move.order.indexOf(move.packageName))
+        val index = move.order.indexOf(move.packageName)
+        when (move.place) {
+            Place.Dock -> dockState.reveal(index)
+            Place.Grid -> gridState.reveal(index)
+            Place.HiddenList -> hiddenState.reveal(index)
+        }
     }
 
     CompositionLocalProvider(
@@ -375,25 +393,12 @@ fun HomeScreen(
                     enter = HomeMotion.dockIn,
                     exit = HomeMotion.dockOut,
                 ) {
+                    val dockMove = moving?.takeIf { it.place == Place.Dock }
                     Dock(
-                        tiles = moving?.let { move ->
-                            val byPackage = home.dock.associateBy { it.packageName }
-                            move.order.mapNotNull { byPackage[it] }
-                        } ?: home.dock,
-                        move = moving,
-                        onMoveStep = { by ->
-                            val move = moving
-                            if (move != null) {
-                                val next = move.step(by)
-                                if (next != move) sounds?.stepped()
-                                moving = next
-                            }
-                        },
-                        onMoveDone = {
-                            moving?.let { onReorderDock(it.order) }
-                            sounds?.clicked()
-                            moving = null
-                        },
+                        tiles = dockMove?.let { inMoveOrder(home.dock, it) } ?: home.dock,
+                        move = dockMove,
+                        onMoveStep = { by -> dockMove?.let { moveTo(it.step(by)) } },
+                        onMoveDone = ::finishMove,
                         backdrop = wallpaper?.glassImage,
                         screen = screen,
                         state = dockState,
@@ -421,10 +426,15 @@ fun HomeScreen(
                     // Keep the last page visible while the overlay fades out.
                     var page by remember { mutableStateOf(Overlay.Grid) }
                     if (overlay != Overlay.None) page = overlay
+                    val gridMove = moving?.takeIf { it.place == Place.Grid }
+                    val hiddenMove = moving?.takeIf { it.place == Place.HiddenList }
                     AppsOverlay(
                         page = page,
-                        grid = home.grid,
-                        hidden = home.hiddenApps,
+                        grid = gridMove?.let { inMoveOrder(home.grid, it) } ?: home.grid,
+                        hidden = hiddenMove?.let { inMoveOrder(home.hiddenApps, it) } ?: home.hiddenApps,
+                        move = if (page == Overlay.Hidden) hiddenMove else gridMove,
+                        onMove = ::moveTo,
+                        onMoveDone = ::finishMove,
                         secretIndex = if (home.showHiddenEntry) secretIndex(home.grid) else null,
                         backdrop = wallpaper?.heavyImage,
                         gridState = gridState,
@@ -464,6 +474,11 @@ fun HomeScreen(
                         showSettings = false
                         overlay = Overlay.Hidden
                     },
+                    customOrder = home?.hasCustomOrder == true,
+                    onSortApps = {
+                        showSettings = false
+                        onSortApps()
+                    },
                     onDismiss = { showSettings = false },
                 )
             }
@@ -490,7 +505,7 @@ fun HomeScreen(
                     onPick = { action ->
                         menu = null
                         if (action == Action.Move) {
-                            moving = home?.startMove(target.tile.packageName)
+                            moving = home?.startMove(target.tile.packageName, target.place, GRID_COLUMNS)
                         } else {
                             onAction(action, target.tile.packageName, target.place)
                         }
@@ -535,7 +550,7 @@ private suspend fun LazyGridState.reveal(index: Int) {
 @Composable
 private fun Dock(
     tiles: List<Tile>,
-    move: DockMove?,
+    move: TileMove?,
     onMoveStep: (Int) -> Unit,
     onMoveDone: () -> Unit,
     backdrop: ImageBitmap?,
@@ -620,7 +635,7 @@ private fun Dock(
                             .then(if (index == 0) Modifier.opensOn(Key.DirectionLeft) {} else Modifier)
                             .then(if (index == tiles.lastIndex) Modifier.opensOn(Key.DirectionRight) {} else Modifier),
                     )
-                    MoveArrows(left = isMoving && move?.canMoveLeft == true, right = isMoving && move?.canMoveRight == true)
+                    MoveArrows(DOCK_TILE, left = isMoving && move?.canMoveLeft == true, right = isMoving && move?.canMoveRight == true)
                 }
             }
         }
@@ -650,9 +665,14 @@ private fun AnimatedVisibilityScope.AppsOverlay(
     onLaunch: (Tile) -> Unit,
     onMenu: (Tile) -> Unit,
     onFocused: (Tile, Place) -> Unit,
+    /** The app being moved on the page shown, if any. */
+    move: TileMove?,
+    onMove: (TileMove) -> Unit,
+    onMoveDone: () -> Unit,
 ) {
     val sounds = LocalSounds.current
-    BackHandler {
+    // While moving, Back cancels the move (handled by HomeScreen) instead of leaving the page.
+    BackHandler(enabled = move == null) {
         sounds?.backed()
         if (page == Overlay.Hidden) onLeaveHidden() else onCloseGrid()
     }
@@ -672,7 +692,7 @@ private fun AnimatedVisibilityScope.AppsOverlay(
                 label = "appsPage",
             ) { shown ->
                 if (shown == Overlay.Hidden) {
-                    AppsPage("Hidden apps", hidden, hiddenState, images, requesters, onLaunch, onMenu, { onFocused(it, Place.HiddenList) }) { index ->
+                    AppsPage("Hidden apps", hidden, hiddenState, images, requesters, onLaunch, onMenu, { onFocused(it, Place.HiddenList) }, move, onMove, onMoveDone) { index ->
                         // Right at the end of a row returns to the grid.
                         if (index % GRID_COLUMNS == GRID_COLUMNS - 1 || index == hidden.lastIndex) {
                             Modifier.opensOn(Key.DirectionRight, onLeaveHidden)
@@ -681,7 +701,7 @@ private fun AnimatedVisibilityScope.AppsOverlay(
                         }
                     }
                 } else {
-                    AppsPage(null, grid, gridState, images, requesters, onLaunch, onMenu, { onFocused(it, Place.Grid) }) { index ->
+                    AppsPage(null, grid, gridState, images, requesters, onLaunch, onMenu, { onFocused(it, Place.Grid) }, move, onMove, onMoveDone) { index ->
                         Modifier
                             .closeOnUp(index, onCloseGrid)
                             .then(if (index == secretIndex) Modifier.opensOn(Key.DirectionLeft, onOpenHidden) else Modifier)
@@ -702,9 +722,37 @@ private fun AppsPage(
     onLaunch: (Tile) -> Unit,
     onMenu: (Tile) -> Unit,
     onFocused: (Tile) -> Unit,
+    move: TileMove?,
+    onMove: (TileMove) -> Unit,
+    onMoveDone: () -> Unit,
     tileModifier: (index: Int) -> Modifier,
 ) {
-    Column(Modifier.fillMaxSize()) {
+    // Ignore the OK release left over from picking Move in the menu.
+    var movePressed by remember { mutableStateOf(false) }
+    LaunchedEffect(move == null) { movePressed = false }
+    Column(
+        Modifier.fillMaxSize().onPreviewKeyEvent {
+            // In move mode the page takes every navigation key, before the tiles see them.
+            if (move == null) return@onPreviewKeyEvent false
+            val down = it.type == KeyEventType.KeyDown
+            when {
+                it.isSelect -> {
+                    if (down && it.nativeKeyEvent.repeatCount == 0) movePressed = true
+                    if (it.type == KeyEventType.KeyUp && movePressed) {
+                        movePressed = false
+                        onMoveDone()
+                    }
+                }
+                down && it.key == Key.DirectionLeft -> onMove(move.step(-1))
+                down && it.key == Key.DirectionRight -> onMove(move.step(1))
+                down && it.key == Key.DirectionUp -> onMove(move.stepRow(-1))
+                down && it.key == Key.DirectionDown -> onMove(move.stepRow(1))
+                it.key in MOVE_KEYS -> Unit
+                else -> return@onPreviewKeyEvent false
+            }
+            true
+        },
+    ) {
         if (title != null) {
             BasicText(
                 title,
@@ -721,7 +769,19 @@ private fun AppsPage(
             modifier = Modifier.fillMaxSize(),
         ) {
             itemsIndexed(tiles, key = { _, t -> t.packageName }) { index, tile ->
-                Box(contentAlignment = Alignment.Center) {
+                val isMoving = move?.packageName == tile.packageName
+                val dim by animateFloatAsState(if (move != null && !isMoving) 0.35f else 1f, tween(220), label = "gridDim")
+                val lift by animateFloatAsState(if (isMoving) 1.06f else 1f, tween(220, easing = FastOutSlowInEasing), label = "gridLift")
+                Box(
+                    Modifier
+                        .animateItem(placementSpec = tween(260, easing = FastOutSlowInEasing))
+                        .graphicsLayer {
+                            alpha = dim
+                            scaleX = lift
+                            scaleY = lift
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
                     AppTile(
                         tile = tile,
                         size = GRID_TILE,
@@ -730,6 +790,13 @@ private fun AppsPage(
                         onClick = { onLaunch(tile) },
                         onLongPress = { onMenu(tile) },
                         modifier = tileModifier(index).onFocusChanged { if (it.hasFocus) onFocused(tile) },
+                    )
+                    MoveArrows(
+                        GRID_TILE,
+                        left = isMoving && move?.canMoveLeft == true,
+                        right = isMoving && move?.canMoveRight == true,
+                        up = isMoving && move?.canMoveUp == true,
+                        down = isMoving && move?.canMoveDown == true,
                     )
                 }
             }
@@ -760,6 +827,14 @@ private fun Modifier.fadeScrolledEdges(state: LazyListState) =
 @Composable
 private fun MutableMap<String, FocusRequester>.requesterFor(packageName: String): FocusRequester =
     remember(packageName) { getOrPut(packageName) { FocusRequester() } }
+
+/** The dock, grid or hidden tiles in the order of the move in progress. */
+private fun inMoveOrder(tiles: List<Tile>, move: TileMove): List<Tile> {
+    val byPackage = tiles.associateBy { it.packageName }
+    return move.order.mapNotNull { byPackage[it] }
+}
+
+private val MOVE_KEYS = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
 
 /** Runs [action] on [key] instead of moving focus. */
 private fun Modifier.opensOn(key: Key, action: () -> Unit) = onPreviewKeyEvent {
@@ -811,12 +886,24 @@ private fun Modifier.closeOnUp(index: Int, onClose: () -> Unit) = onPreviewKeyEv
 
 /** Shows an arrow for each direction the app can still move. */
 @Composable
-private fun MoveArrows(left: Boolean, right: Boolean) {
+private fun MoveArrows(size: DpSize, left: Boolean, right: Boolean, up: Boolean = false, down: Boolean = false) {
     val leftAlpha by animateFloatAsState(if (left) 1f else 0f, tween(180), label = "arrowLeft")
     val rightAlpha by animateFloatAsState(if (right) 1f else 0f, tween(180), label = "arrowRight")
-    Box(Modifier.size(DOCK_TILE)) {
+    val upAlpha by animateFloatAsState(if (up) 1f else 0f, tween(180), label = "arrowUp")
+    val downAlpha by animateFloatAsState(if (down) 1f else 0f, tween(180), label = "arrowDown")
+    Box(Modifier.size(size)) {
         Chevron(pointsLeft = true, Modifier.align(Alignment.CenterStart).offset(x = (-5).dp).graphicsLayer { alpha = leftAlpha })
         Chevron(pointsLeft = false, Modifier.align(Alignment.CenterEnd).offset(x = 5.dp).graphicsLayer { alpha = rightAlpha })
+        // The side chevrons turned a quarter clockwise: "<" points up, ">" points down. Turning keeps the
+        // 11 x 24 box's centre, so the offsets move it from the edge by half its height, plus the gap.
+        Chevron(
+            pointsLeft = true,
+            Modifier.align(Alignment.TopCenter).offset(y = (-12).dp).graphicsLayer { alpha = upAlpha; rotationZ = 90f },
+        )
+        Chevron(
+            pointsLeft = false,
+            Modifier.align(Alignment.BottomCenter).offset(y = 12.dp).graphicsLayer { alpha = downAlpha; rotationZ = 90f },
+        )
     }
 }
 

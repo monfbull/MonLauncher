@@ -125,7 +125,14 @@ class MainActivity : ComponentActivity() {
                         refreshWallpaper()
                     },
                     onWallpapersChanged = ::refreshWallpaper,
-                    onReorderDock = { order -> home?.let { update(it.withDockOrder(order)) } },
+                    onReorder = { move -> home?.let { update(it.withOrder(move)) } },
+                    onSortApps = {
+                        home?.let { current ->
+                            update(current.sortedAlphabetically())
+                            // Show the result.
+                            focusRequest = FocusRequest(Focus.GridStart)
+                        }
+                    },
                     showWelcome = showWelcome,
                     onShowWelcome = { showWelcome = true },
                     onWelcomeDone = {

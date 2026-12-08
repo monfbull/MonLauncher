@@ -157,6 +157,7 @@ class StateStore(context: Context) {
             lastLaunched = prefs.getString(LAST, null),
             lastOpened = prefs.getString(OPENED, null),
             lastOpenedFrom = prefs.getString(OPENED_FROM, null)?.let { name -> Place.entries.find { it.name == name } },
+            appOrder = prefs.getString(APP_ORDER, "").orEmpty().split('\n').filter { it.isNotEmpty() },
         )
     }
 
@@ -167,6 +168,7 @@ class StateStore(context: Context) {
             .putString(LAST, state.lastLaunched)
             .putString(OPENED, state.lastOpened)
             .putString(OPENED_FROM, state.lastOpenedFrom?.name)
+            .putString(APP_ORDER, state.appOrder.joinToString("\n"))
             .apply()
     }
 
@@ -195,6 +197,7 @@ class StateStore(context: Context) {
         const val LAST = "last"
         const val OPENED = "opened"
         const val OPENED_FROM = "opened_from"
+        const val APP_ORDER = "app_order"
         const val OPENED_AT = "opened_at"
         const val RETURN_PENDING = "return_pending"
     }

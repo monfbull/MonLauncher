@@ -10,6 +10,11 @@ data class SavedState(
     /** Last app opened, and where from. Coming back from it focuses that tile. */
     val lastOpened: String? = null,
     val lastOpenedFrom: Place? = null,
+    /**
+     * The order of the grid and the hidden page, as package names. Empty means A to Z.
+     * Once the user has moved an app, it lists every app, and new installs are added at the end.
+     */
+    val appOrder: List<String> = emptyList(),
 )
 
 /** Logo image names by package name. [custom] wins over [pack]. */
@@ -34,18 +39,39 @@ enum class Place { Dock, Grid, HiddenList }
 /** Menu actions. The system handles [AppInfo] and [Uninstall]. */
 enum class Action { AddToDock, RemoveFromDock, Move, Hide, Unhide, AppInfo, Uninstall }
 
-/** Nothing is saved until [Home.withDockOrder] is called. */
-data class DockMove(val packageName: String, val order: List<String>) {
+/**
+ * An app being moved within the dock, the grid or the hidden page. [columns] is 0 for the dock, which is
+ * one row. Nothing is saved until [Home.withOrder] is called.
+ */
+data class TileMove(
+    val packageName: String,
+    val order: List<String>,
+    val place: Place = Place.Dock,
+    val columns: Int = 0,
+) {
     private val index get() = order.indexOf(packageName)
     val canMoveLeft: Boolean get() = index > 0
     val canMoveRight: Boolean get() = index in 0 until order.lastIndex
+    val canMoveUp: Boolean get() = columns > 0 && index >= columns
+    val canMoveDown: Boolean get() = columns > 0 && index >= 0 && index / columns < order.lastIndex / columns
 
     /** Moves one place left (-1) or right (+1). Does nothing at the ends. */
-    fun step(by: Int): DockMove {
+    fun step(by: Int): TileMove = moveTo(index + by)
+
+    /**
+     * Moves one row up (-1) or down (+1), keeping the column. Down onto a shorter last row goes to its end.
+     * Does nothing on the first or last row. The apps in between shift by one place.
+     */
+    fun stepRow(by: Int): TileMove = when {
+        by < 0 && canMoveUp -> moveTo(index - columns)
+        by > 0 && canMoveDown -> moveTo(minOf(index + columns, order.lastIndex))
+        else -> this
+    }
+
+    private fun moveTo(j: Int): TileMove {
         val i = index
-        val j = i + by
-        if (i < 0 || j !in order.indices) return this
-        return copy(order = order.toMutableList().apply { this[i] = this[j]; this[j] = packageName })
+        if (i < 0 || j !in order.indices || i == j) return this
+        return copy(order = order.toMutableList().apply { removeAt(i); add(j, packageName) })
     }
 }
 
@@ -73,16 +99,23 @@ class Home private constructor(
     /** Dock apps that are installed now, in dock order. [saved] also keeps apps that are missing for a while. */
     private val visibleDock: List<String> = saved.dock.filter { it in installed }
 
+    /** Every app in grid order: the saved order, or A to Z if there is none. May include missing apps. */
+    private val appOrder: List<String> =
+        saved.appOrder.ifEmpty { installed.values.sortedWith(byLabel).map { it.packageName } }
+
+    /** True once the user has moved an app on the grid or the hidden page. */
+    val hasCustomOrder: Boolean get() = saved.appOrder.isNotEmpty()
+
     /** Depends only on the installed apps, dock, hidden set and logos, so it can be shared. */
     private class Tiles(val dock: List<Tile>, val grid: List<Tile>, val hidden: List<Tile>)
 
     private val tiles: Tiles = tiles ?: run {
         fun tile(app: InstalledApp) = Tile(app.packageName, app.label, logos.logoFor(app))
-        val alphabetical = installed.values.sortedWith(byLabel)
+        val ordered = appOrder.mapNotNull { installed[it] }
         Tiles(
             dock = visibleDock.mapNotNull { installed[it]?.let(::tile) },
-            grid = alphabetical.filter { it.packageName !in saved.hidden }.map(::tile),
-            hidden = alphabetical.filter { it.packageName in saved.hidden }.map(::tile),
+            grid = ordered.filter { it.packageName !in saved.hidden }.map(::tile),
+            hidden = ordered.filter { it.packageName in saved.hidden }.map(::tile),
         )
     }
 
@@ -103,13 +136,13 @@ class Home private constructor(
 
     /** Dock and hidden apps that aren't installed now. */
     val missing: Set<String>
-        get() = (saved.dock + saved.hidden).filterTo(LinkedHashSet()) { it !in installed }
+        get() = (saved.dock + saved.hidden + saved.appOrder).filterTo(LinkedHashSet()) { it !in installed }
 
     /** Drops uninstalled apps from the saved dock and hidden set, so reinstalling them starts afresh. */
     fun forget(packages: Collection<String>): Home {
         val gone = packages.filterTo(HashSet()) { it !in installed }
-        if (gone.none { it in saved.dock || it in saved.hidden }) return this
-        return with(dock = saved.dock - gone, hidden = saved.hidden - gone)
+        if (gone.none { it in saved.dock || it in saved.hidden || it in saved.appOrder }) return this
+        return with(dock = saved.dock - gone, hidden = saved.hidden - gone, appOrder = saved.appOrder - gone)
     }
 
     /** Focus when Home is pressed while the launcher is open. */
@@ -144,12 +177,13 @@ class Home private constructor(
     private val manageActions = listOf(Action.AppInfo, Action.Uninstall)
 
     private fun launcherActions(packageName: String, place: Place): List<Action> = when (place) {
-        Place.Grid -> listOf(
+        Place.Grid -> listOfNotNull(
             if (packageName in saved.dock) Action.RemoveFromDock else Action.AddToDock,
+            Action.Move.takeIf { grid.size > 1 },
             Action.Hide,
         )
         Place.Dock -> listOfNotNull(Action.Move.takeIf { visibleDock.size > 1 }, Action.RemoveFromDock)
-        Place.HiddenList -> listOf(Action.Unhide)
+        Place.HiddenList -> listOfNotNull(Action.Unhide, Action.Move.takeIf { hiddenApps.size > 1 })
     }
 
     fun perform(action: Action, packageName: String, place: Place): Change {
@@ -164,7 +198,7 @@ class Home private constructor(
                 Change(with(dock = newDock), focus)
             }
             // The UI runs the move. See [startMove].
-            Action.Move -> Change(this, Focus.Dock(packageName))
+            Action.Move -> Change(this, focusOn(packageName, place))
             Action.Hide -> Change(with(dock = dock - packageName, hidden = saved.hidden + packageName), gridNeighbour(packageName))
             Action.Unhide -> Change(with(hidden = saved.hidden - packageName), Focus.Grid(packageName))
             Action.AppInfo, Action.Uninstall -> Change(this, if (place == Place.Dock) Focus.Dock(packageName) else Focus.Grid(packageName))
@@ -201,7 +235,37 @@ class Home private constructor(
         }
     }
 
-    fun startMove(packageName: String) = DockMove(packageName, visibleDock)
+    private fun focusOn(packageName: String, place: Place): Focus = when (place) {
+        Place.Dock -> Focus.Dock(packageName)
+        Place.Grid -> Focus.Grid(packageName)
+        Place.HiddenList -> Focus.Hidden(packageName)
+    }
+
+    /** [columns] is the grid's width. It doesn't apply to the dock. */
+    fun startMove(packageName: String, place: Place = Place.Dock, columns: Int = 0): TileMove = when (place) {
+        Place.Dock -> TileMove(packageName, visibleDock)
+        Place.Grid -> TileMove(packageName, grid.map { it.packageName }, place, columns)
+        Place.HiddenList -> TileMove(packageName, hiddenApps.map { it.packageName }, place, columns)
+    }
+
+    /** Saves a finished move. Does nothing if the apps on that page changed meanwhile. */
+    fun withOrder(move: TileMove): Home = when (move.place) {
+        Place.Dock -> withDockOrder(move.order)
+        Place.Grid, Place.HiddenList -> {
+            val shown = (if (move.place == Place.Grid) grid else hiddenApps).map { it.packageName }
+            if (move.order.sorted() != shown.sorted()) {
+                this
+            } else {
+                // The page's apps fill their own slots in the new order; the other page's apps keep theirs.
+                val moved = shown.toHashSet()
+                val next = move.order.iterator()
+                with(appOrder = appOrder.map { if (it in moved) next.next() else it })
+            }
+        }
+    }
+
+    /** Back to A to Z on the grid and the hidden page. */
+    fun sortedAlphabetically(): Home = if (hasCustomOrder) with(appOrder = emptyList()) else this
 
     /**
      * Does nothing unless [order] has exactly the dock apps shown now.
@@ -220,8 +284,11 @@ class Home private constructor(
         return neighbour?.let { Focus.Dock(it) } ?: Focus.GridStart
     }
 
-    private fun with(dock: List<String> = saved.dock, hidden: Set<String> = saved.hidden) =
-        Home(installed, saved.copy(dock = dock, hidden = hidden), logos)
+    private fun with(
+        dock: List<String> = saved.dock,
+        hidden: Set<String> = saved.hidden,
+        appOrder: List<String> = saved.appOrder,
+    ) = Home(installed, saved.copy(dock = dock, hidden = hidden, appOrder = appOrder), logos)
 
     companion object {
         const val FIRST_RUN_DOCK_SIZE = 6
@@ -259,6 +326,14 @@ class Home private constructor(
                 lastLaunched = saved.lastLaunched?.takeIf { it in byPkg },
                 lastOpened = saved.lastOpened?.takeIf { it in byPkg },
                 lastOpenedFrom = saved.lastOpenedFrom.takeIf { saved.lastOpened in byPkg },
+                // A custom order gets new installs at the end, A to Z among themselves.
+                appOrder = if (saved.appOrder.isEmpty()) {
+                    emptyList()
+                } else {
+                    val known = saved.appOrder.distinct()
+                    val seen = known.toHashSet()
+                    known + installed.filter { it.packageName !in seen }.sortedWith(byLabel).map { it.packageName }
+                },
             )
             return Home(byPkg, clean, logos)
         }

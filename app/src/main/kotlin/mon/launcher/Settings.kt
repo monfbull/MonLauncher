@@ -129,6 +129,9 @@ fun SettingsPanel(
     /** The row shows only when some apps are hidden. It's the way back to them when no app is left on the grid. */
     hiddenCount: Int,
     onOpenHidden: () -> Unit,
+    /** The sort row shows only once apps have been rearranged. */
+    customOrder: Boolean,
+    onSortApps: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sounds = LocalSounds.current
@@ -191,6 +194,11 @@ fun SettingsPanel(
             PanelRow(remember { FocusRequester() }, onSelect = onOpenHidden) {
                 BasicText("Hidden apps", style = PanelText.row)
                 BasicText("$hiddenCount  ›", style = PanelText.value)
+            }
+        }
+        if (customOrder) {
+            PanelRow(remember { FocusRequester() }, onSelect = onSortApps) {
+                BasicText("Sort apps A to Z", style = PanelText.row)
             }
         }
         PanelRow(

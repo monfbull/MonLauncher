@@ -83,8 +83,8 @@ class HomeTest {
     fun `grid menu offers add or remove depending on whether the app is in the dock`() {
         val home = homeWithDock("netflix")
 
-        assertEquals(listOf(Action.AddToDock, Action.Hide) + manage, home.menu("vlc", Place.Grid))
-        assertEquals(listOf(Action.RemoveFromDock, Action.Hide) + manage, home.menu("netflix", Place.Grid))
+        assertEquals(listOf(Action.AddToDock, Action.Move, Action.Hide) + manage, home.menu("vlc", Place.Grid))
+        assertEquals(listOf(Action.RemoveFromDock, Action.Move, Action.Hide) + manage, home.menu("netflix", Place.Grid))
     }
 
     @Test
@@ -94,6 +94,15 @@ class HomeTest {
         assertEquals(listOf(Action.Move, Action.RemoveFromDock) + manage, home.menu("a", Place.Dock))
         assertEquals(listOf(Action.Move, Action.RemoveFromDock) + manage, home.menu("c", Place.Dock))
         assertEquals(listOf(Action.RemoveFromDock) + manage, homeWithDock("solo").menu("solo", Place.Dock))
+    }
+
+    @Test
+    fun `grid and hidden menus offer move only when there's another app on the page`() {
+        val solo = Home.start(listOf(app("a"), app("h")), SavedState(hidden = setOf("h")), defaults, LogoCatalog())
+        val two = Home.start(listOf(app("a"), app("h1"), app("h2")), SavedState(hidden = setOf("h1", "h2")), defaults, LogoCatalog())
+
+        assertEquals(listOf(Action.AddToDock, Action.Hide) + manage, solo.menu("a", Place.Grid))
+        assertEquals(listOf(Action.Unhide, Action.Move) + manage, two.menu("h1", Place.HiddenList))
     }
 
     @Test
@@ -360,6 +369,117 @@ class HomeTest {
         val before = Home.start(listOf(app("a"), app("h1"), app("h2")), SavedState(hidden = setOf("h1", "h2")), defaults, LogoCatalog())
 
         assertEquals(Focus.Hidden("h2"), before.reconcile(listOf(app("a"), app("h2"))).focusAfterLosing("h1", Place.HiddenList, before))
+    }
+
+    @Test
+    fun `moving on the grid saves an order, and the grid keeps it`() {
+        val home = Home.start(listOf(app("a"), app("b"), app("c"), app("d")), SavedState(), defaults, LogoCatalog())
+        val move = home.startMove("d", Place.Grid, columns = 2).step(-1).step(-1)
+
+        val moved = home.withOrder(move)
+
+        assertEquals(false, home.hasCustomOrder)
+        assertEquals(listOf("a", "d", "b", "c"), moved.grid.map { it.packageName })
+        assertEquals(true, moved.hasCustomOrder)
+        assertEquals(listOf("a", "d", "b", "c"), moved.saved.appOrder)
+    }
+
+    @Test
+    fun `moving a row up or down keeps the column, and the apps between shift by one`() {
+        val move = TileMove("e", listOf("a", "b", "c", "d", "e", "f", "g"), Place.Grid, columns = 3)
+
+        assertEquals(listOf("a", "e", "b", "c", "d", "f", "g"), move.stepRow(-1).order)
+        assertEquals(listOf("a", "b", "c", "d", "f", "g", "e"), move.stepRow(1).order)
+        assertEquals(true, move.canMoveUp)
+        assertEquals(false, move.stepRow(-1).canMoveUp)
+        assertEquals(false, move.stepRow(1).canMoveDown)
+        assertEquals(move.stepRow(-1), move.stepRow(-1).stepRow(-1))
+    }
+
+    @Test
+    fun `the dock only moves sideways`() {
+        val move = homeWithDock("a", "b", "c").startMove("b")
+
+        assertEquals(false, move.canMoveUp)
+        assertEquals(false, move.canMoveDown)
+        assertEquals(move, move.stepRow(1))
+    }
+
+    @Test
+    fun `moving on the hidden page leaves the grid order alone, and unhiding returns an app to its place`() {
+        val home = Home.start(
+            listOf(app("a"), app("b"), app("h1"), app("h2")),
+            SavedState(hidden = setOf("h1", "h2"), appOrder = listOf("h1", "b", "h2", "a")),
+            defaults, LogoCatalog(),
+        )
+
+        val moved = home.withOrder(home.startMove("h2", Place.HiddenList, columns = 5).step(-1))
+
+        assertEquals(listOf("h2", "h1"), moved.hiddenApps.map { it.packageName })
+        assertEquals(listOf("b", "a"), moved.grid.map { it.packageName })
+        assertEquals(listOf("h2", "b", "h1", "a"), moved.saved.appOrder)
+        assertEquals(listOf("b", "h1", "a"), moved.perform(Action.Unhide, "h1", Place.HiddenList).home.grid.map { it.packageName })
+    }
+
+    @Test
+    fun `with a custom order new installs go at the end, A to Z among themselves`() {
+        val home = Home.start(listOf(app("b"), app("a")), SavedState(appOrder = listOf("b", "a")), defaults, LogoCatalog())
+
+        val after = home.reconcile(listOf(app("b"), app("a"), app("zz"), app("c")))
+
+        assertEquals(listOf("b", "a", "c", "zz"), after.grid.map { it.packageName })
+        assertEquals(listOf("b", "a", "c", "zz"), after.saved.appOrder)
+    }
+
+    @Test
+    fun `without a custom order the grid stays A to Z and nothing is saved`() {
+        val home = Home.start(listOf(app("b"), app("a")), SavedState(), defaults, LogoCatalog())
+
+        val after = home.reconcile(listOf(app("b"), app("a"), app("c")))
+
+        assertEquals(listOf("a", "b", "c"), after.grid.map { it.packageName })
+        assertEquals(emptyList(), after.saved.appOrder)
+    }
+
+    @Test
+    fun `a missing app keeps its place in the order, and is dropped once forgotten`() {
+        val home = Home.start(listOf(app("a"), app("b"), app("c")), SavedState(appOrder = listOf("c", "b", "a")), defaults, LogoCatalog())
+
+        val missing = home.reconcile(listOf(app("a"), app("c")))
+        val back = missing.reconcile(listOf(app("a"), app("b"), app("c")))
+
+        assertEquals(setOf("b"), missing.missing)
+        assertEquals(listOf("c", "b", "a"), back.grid.map { it.packageName })
+        assertEquals(listOf("c", "a"), missing.forget(setOf("b")).saved.appOrder)
+    }
+
+    @Test
+    fun `sorting A to Z drops the custom order`() {
+        val home = Home.start(listOf(app("a"), app("b")), SavedState(appOrder = listOf("b", "a")), defaults, LogoCatalog())
+
+        val sorted = home.sortedAlphabetically()
+
+        assertEquals(listOf("a", "b"), sorted.grid.map { it.packageName })
+        assertEquals(false, sorted.hasCustomOrder)
+        assertSame(sorted, sorted.sortedAlphabetically())
+    }
+
+    @Test
+    fun `a finished move is ignored if the page's apps changed meanwhile`() {
+        val home = Home.start(listOf(app("a"), app("b"), app("c")), SavedState(), defaults, LogoCatalog())
+        val move = home.startMove("c", Place.Grid, columns = 5).step(-1)
+
+        val changed = home.reconcile(listOf(app("a"), app("b")))
+
+        assertSame(changed, changed.withOrder(move))
+    }
+
+    @Test
+    fun `move from the grid or hidden menu keeps focus on that page`() {
+        val home = Home.start(listOf(app("a"), app("b"), app("h1"), app("h2")), SavedState(hidden = setOf("h1", "h2")), defaults, LogoCatalog())
+
+        assertEquals(Focus.Grid("a"), home.perform(Action.Move, "a", Place.Grid).focus)
+        assertEquals(Focus.Hidden("h1"), home.perform(Action.Move, "h1", Place.HiddenList).focus)
     }
 
     @Test
