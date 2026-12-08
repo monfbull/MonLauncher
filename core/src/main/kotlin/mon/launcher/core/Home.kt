@@ -335,7 +335,10 @@ class Home private constructor(
                 } else {
                     val known = saved.appOrder.distinct()
                     val seen = known.toHashSet()
-                    known + installed.filter { it.packageName !in seen }.sortedWith(byLabel).map { it.packageName }
+                    val order = known + installed.filter { it.packageName !in seen }.sortedWith(byLabel).map { it.packageName }
+                    // An order that is A to Z anyway isn't custom. Older versions saved one for a move that ended where it started.
+                    val alphabetical = installed.sortedWith(byLabel).map { it.packageName }
+                    if (order.filter { it in byPkg } == alphabetical) emptyList() else order
                 },
             )
             return Home(byPkg, clean, logos)

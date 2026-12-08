@@ -468,6 +468,14 @@ class HomeTest {
     }
 
     @Test
+    fun `a saved order that is A to Z anyway is dropped on start`() {
+        val home = Home.start(listOf(app("a"), app("b"), app("c")), SavedState(appOrder = listOf("a", "b", "c")), defaults, LogoCatalog())
+
+        assertEquals(false, home.hasCustomOrder)
+        assertEquals(listOf("a", "b", "c"), home.grid.map { it.packageName })
+    }
+
+    @Test
     fun `sorting A to Z drops the custom order`() {
         val home = Home.start(listOf(app("a"), app("b")), SavedState(appOrder = listOf("b", "a")), defaults, LogoCatalog())
 
