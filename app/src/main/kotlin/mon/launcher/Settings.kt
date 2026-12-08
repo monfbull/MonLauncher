@@ -126,6 +126,9 @@ fun SettingsPanel(
     onChange: (LauncherSettings) -> Unit,
     onOpenWallpapers: () -> Unit,
     onShowWelcome: () -> Unit,
+    /** The row shows only when some apps are hidden. It's the way back to them when no app is left on the grid. */
+    hiddenCount: Int,
+    onOpenHidden: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sounds = LocalSounds.current
@@ -183,6 +186,12 @@ fun SettingsPanel(
         PanelRow(remember { FocusRequester() }, onSelect = { showIconPacks = true }) {
             BasicText("Icon pack", style = PanelText.row)
             BasicText("${iconPackName.orEmpty()}  ›", style = PanelText.value, maxLines = 1)
+        }
+        if (hiddenCount > 0) {
+            PanelRow(remember { FocusRequester() }, onSelect = onOpenHidden) {
+                BasicText("Hidden apps", style = PanelText.row)
+                BasicText("$hiddenCount  ›", style = PanelText.value)
+            }
         }
         PanelRow(
             remember { FocusRequester() },

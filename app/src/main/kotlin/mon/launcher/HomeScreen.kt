@@ -188,7 +188,9 @@ fun HomeScreen(
     if (home != null && !placed) {
         placed = true
         overlay = when (focusRequest?.target) {
-            is Focus.Grid, Focus.GridStart -> Overlay.Grid
+            is Focus.Grid -> Overlay.Grid
+            // With nothing on the grid, stay home: the settings button gets focus.
+            Focus.GridStart -> if (home.grid.isEmpty()) Overlay.None else Overlay.Grid
             is Focus.Hidden -> Overlay.Hidden
             else -> Overlay.None
         }
@@ -237,7 +239,12 @@ fun HomeScreen(
                 hiddenState.reveal(current.hiddenApps.indexOfFirst { it.packageName == target.packageName })
                 awaitFocus { gridFocus[target.packageName] }
             }
-            Focus.GridStart -> {
+            Focus.GridStart -> if (current.grid.isEmpty()) {
+                // Nothing on the grid (every app hidden, or none installed): the settings button,
+                // where Settings → Hidden apps leads back to hidden ones.
+                overlay = Overlay.None
+                awaitFocus { settingsFocus }
+            } else {
                 overlay = Overlay.Grid
                 gridState.scrollToItem(0)
                 awaitFocus { current.grid.firstOrNull()?.let { gridFocus[it.packageName] } }
@@ -306,8 +313,12 @@ fun HomeScreen(
                         if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && current != null) {
                             val target = lastDockApp?.takeIf { app -> current.dock.any { t -> t.packageName == app } }
                                 ?: (current.homeFocus as? Focus.Dock)?.packageName
-                            // Empty dock: Down opens the grid.
-                            if (target != null) dockFocus[target]?.requestFocus() else overlay = Overlay.Grid
+                            // Empty dock: Down opens the grid, unless it's empty too.
+                            if (target != null) {
+                                dockFocus[target]?.requestFocus()
+                            } else if (current.grid.isNotEmpty()) {
+                                overlay = Overlay.Grid
+                            }
                             true
                         } else {
                             false
@@ -379,8 +390,13 @@ fun HomeScreen(
                         onCloseGrid = { overlay = Overlay.None },
                         onOpenHidden = { overlay = Overlay.Hidden },
                         onLeaveHidden = {
-                            leftHidden = true
-                            overlay = Overlay.Grid
+                            // Opened from Settings with nothing on the grid: back to the home screen.
+                            if (home.grid.isEmpty()) {
+                                overlay = Overlay.None
+                            } else {
+                                leftHidden = true
+                                overlay = Overlay.Grid
+                            }
                         },
                         onLaunch = { onLaunch(it.packageName, overlay.place) },
                         onMenu = { menu = MenuTarget(it, overlay.place) },
@@ -397,6 +413,11 @@ fun HomeScreen(
                     onShowWelcome = {
                         showSettings = false
                         onShowWelcome()
+                    },
+                    hiddenCount = home?.hiddenApps?.size ?: 0,
+                    onOpenHidden = {
+                        showSettings = false
+                        overlay = Overlay.Hidden
                     },
                     onDismiss = { showSettings = false },
                 )
