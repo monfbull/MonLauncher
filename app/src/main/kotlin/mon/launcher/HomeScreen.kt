@@ -737,11 +737,17 @@ private fun AppsPage(
     }
 }
 
-/** Fades the dock's edges when more apps are scrolled out of view. */
+/**
+ * Fades the dock's edges when more apps are scrolled out of view. The fade needs an offscreen layer,
+ * which costs a full extra pass on every frame, so it's used only while the dock can scroll.
+ */
 private fun Modifier.fadeScrolledEdges(state: LazyListState) =
-    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    graphicsLayer {
+        compositingStrategy = if (state.canScrollBackward || state.canScrollForward) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    }
         .drawWithContent {
             drawContent()
+            if (!state.canScrollBackward && !state.canScrollForward) return@drawWithContent
             val fade = 44.dp.toPx() / size.width
             val left = if (state.canScrollBackward) Color.Transparent else Color.Black
             val right = if (state.canScrollForward) Color.Transparent else Color.Black
