@@ -269,7 +269,7 @@ class HomeTest {
     }
 
     @Test
-    fun `uninstalled apps drop out of the dock, grid and hidden list`() {
+    fun `missing apps drop out of the dock, grid and hidden list but keep their saved places`() {
         val home = Home.start(
             listOf(app("a"), app("b"), app("h")),
             SavedState(dock = listOf("a", "b"), hidden = setOf("h")),
@@ -281,25 +281,73 @@ class HomeTest {
         assertEquals(listOf("a"), after.dock.map { it.packageName })
         assertEquals(listOf("a"), after.grid.map { it.packageName })
         assertEquals(false, after.showHiddenEntry)
-        assertEquals(SavedState(dock = listOf("a")), after.saved)
+        assertEquals(SavedState(dock = listOf("a", "b"), hidden = setOf("h")), after.saved)
+        assertEquals(setOf("b", "h"), after.missing)
     }
 
     @Test
-    fun `new installs appear in the grid but never in the dock, even when reinstalled`() {
-        val home = homeWithDock("a", "b", extra = emptyList())
+    fun `an app that comes back gets its dock place and hidden flag back`() {
+        val home = Home.start(
+            listOf(app("a"), app("b"), app("c"), app("h")),
+            SavedState(dock = listOf("a", "b", "c"), hidden = setOf("h")),
+            defaults, LogoCatalog(),
+        )
 
-        val reinstalled = home.reconcile(listOf(app("a"))).reconcile(listOf(app("a"), app("b"), app("new")))
+        val back = home.reconcile(listOf(app("a"), app("c"))).reconcile(listOf(app("a"), app("b"), app("c"), app("h")))
 
+        assertEquals(listOf("a", "b", "c"), back.dock.map { it.packageName })
+        assertEquals(listOf("h"), back.hiddenApps.map { it.packageName })
+        assertEquals(listOf("a", "b", "c"), back.grid.map { it.packageName })
+    }
+
+    @Test
+    fun `forgotten apps come back in the grid but never in the dock`() {
+        val home = Home.start(
+            listOf(app("a"), app("b"), app("h")),
+            SavedState(dock = listOf("a", "b"), hidden = setOf("h")),
+            defaults, LogoCatalog(),
+        )
+
+        val removed = home.reconcile(listOf(app("a"))).forget(setOf("b", "h"))
+        val reinstalled = removed.reconcile(listOf(app("a"), app("b"), app("h"), app("new")))
+
+        assertEquals(SavedState(dock = listOf("a")), removed.saved)
         assertEquals(listOf("a"), reinstalled.dock.map { it.packageName })
-        assertEquals(listOf("a", "b", "new"), reinstalled.grid.map { it.packageName })
+        assertEquals(listOf("a", "b", "h", "new"), reinstalled.grid.map { it.packageName })
     }
 
     @Test
-    fun `saved state mentioning uninstalled apps is cleaned up at start`() {
+    fun `forgetting an app that is installed, or not saved, changes nothing`() {
+        val home = homeWithDock("a", "b")
+
+        assertSame(home, home.forget(setOf("a")))
+        assertSame(home, home.forget(setOf("never-seen")))
+    }
+
+    @Test
+    fun `saved state mentioning missing apps keeps them but shows only installed ones`() {
         val home = Home.start(listOf(app("a")), SavedState(dock = listOf("gone", "a"), lastLaunched = "gone"), defaults, LogoCatalog())
 
-        assertEquals(SavedState(dock = listOf("a")), home.saved)
+        assertEquals(SavedState(dock = listOf("gone", "a")), home.saved)
+        assertEquals(listOf("a"), home.dock.map { it.packageName })
+        assertEquals(Focus.Dock("a"), home.homeFocus)
         assertEquals(listOf(Action.RemoveFromDock) + manage, home.menu("a", Place.Dock))
+    }
+
+    @Test
+    fun `moving dock apps leaves a missing app in its slot`() {
+        val home = Home.start(listOf(app("a"), app("c")), SavedState(dock = listOf("a", "gone", "c")), defaults, LogoCatalog())
+        val move = home.startMove("a").step(1)
+
+        assertEquals(listOf("c", "a"), move.order)
+        assertEquals(listOf("c", "gone", "a"), home.withDockOrder(move.order).saved.dock)
+    }
+
+    @Test
+    fun `removing a dock app focuses its shown neighbour, skipping missing ones`() {
+        val home = Home.start(listOf(app("a"), app("c")), SavedState(dock = listOf("a", "gone", "c")), defaults, LogoCatalog())
+
+        assertEquals(Focus.Dock("c"), home.perform(Action.RemoveFromDock, "a", Place.Dock).focus)
     }
 
     @Test

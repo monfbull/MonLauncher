@@ -48,6 +48,18 @@ class AppSource(private val context: Context) {
         return byPackage.values.toList()
     }
 
+    /**
+     * True if Android no longer knows the package at all. A disabled app, or one whose storage isn't
+     * mounted yet, isn't launchable but is still installed.
+     */
+    fun isUninstalled(packageName: String): Boolean = try {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(packageName, PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS)
+        false
+    } catch (_: PackageManager.NameNotFoundException) {
+        true
+    }
+
     fun launch(packageName: String) {
         val intent = pm.getLeanbackLaunchIntentForPackage(packageName)
             ?: pm.getLaunchIntentForPackage(packageName)

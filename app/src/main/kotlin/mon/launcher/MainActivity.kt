@@ -137,6 +137,11 @@ class MainActivity : ComponentActivity() {
             addAction(Intent.ACTION_PACKAGE_CHANGED)
             addDataScheme("package")
         })
+        // Apps on storage that's mounted after boot. These broadcasts carry no package data.
+        registerReceiver(packageReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE)
+            addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE)
+        })
 
         if (checkSelfPermission(photoPermission) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(photoPermission), 1)
@@ -153,7 +158,8 @@ class MainActivity : ComponentActivity() {
             // Read together: the home screen waits for both.
             val catalog = async(Dispatchers.IO) { iconPacks.catalog(pack) }
             val installed = withContext(Dispatchers.IO) { apps.installed() }
-            val started = Home.start(installed, store.load(), DEFAULT_DOCK, catalog.await())
+            val loaded = Home.start(installed, store.load(), DEFAULT_DOCK, catalog.await())
+            val started = loaded.forget(withContext(Dispatchers.IO) { uninstalled(loaded) })
             store.save(started.saved)
             home = started
             // If the process died while an app was open, focus that app's tile.
@@ -295,9 +301,14 @@ class MainActivity : ComponentActivity() {
             val (installed, catalog) = withContext(Dispatchers.IO) { apps.installed() to iconPacks.catalog(pack) }
             images.pack = pack
             // Reconcile against the current state so changes made during the query aren't lost.
-            home?.let { update(it.reconcile(installed, catalog)) }
+            val reconciled = home?.reconcile(installed, catalog) ?: return@launch
+            val gone = withContext(Dispatchers.IO) { uninstalled(reconciled) }
+            home?.let { update(it.reconcile(installed, catalog).forget(gone)) }
         }
     }
+
+    /** Missing dock and hidden apps that are uninstalled, not just disabled or on unmounted storage. */
+    private fun uninstalled(home: Home): Set<String> = home.missing.filterTo(HashSet(), apps::isUninstalled)
 
     private fun refreshWallpaper() {
         lifecycleScope.launch {

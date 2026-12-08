@@ -70,6 +70,9 @@ class Home private constructor(
     private val logos: LogoCatalog,
     tiles: Tiles? = null,
 ) {
+    /** Dock apps that are installed now, in dock order. [saved] also keeps apps that are missing for a while. */
+    private val visibleDock: List<String> = saved.dock.filter { it in installed }
+
     /** Depends only on the installed apps, dock, hidden set and logos, so it can be shared. */
     private class Tiles(val dock: List<Tile>, val grid: List<Tile>, val hidden: List<Tile>)
 
@@ -77,7 +80,7 @@ class Home private constructor(
         fun tile(app: InstalledApp) = Tile(app.packageName, app.label, logos.logoFor(app))
         val alphabetical = installed.values.sortedWith(byLabel)
         Tiles(
-            dock = saved.dock.mapNotNull { installed[it]?.let(::tile) },
+            dock = visibleDock.mapNotNull { installed[it]?.let(::tile) },
             grid = alphabetical.filter { it.packageName !in saved.hidden }.map(::tile),
             hidden = alphabetical.filter { it.packageName in saved.hidden }.map(::tile),
         )
@@ -91,12 +94,27 @@ class Home private constructor(
 
     val showHiddenEntry: Boolean get() = hiddenApps.isNotEmpty()
 
-    /** Drops apps that are no longer installed. Never adds apps to the dock. */
+    /**
+     * Shows the apps installed now. Never adds apps to the dock. Dock and hidden apps that are missing
+     * keep their place in [saved], because an app can be missing for a moment: while it's disabled, or
+     * before the storage it's on is mounted. [forget] drops the ones that are really gone.
+     */
     fun reconcile(installed: List<InstalledApp>, logos: LogoCatalog = this.logos): Home = create(installed, saved, logos)
+
+    /** Dock and hidden apps that aren't installed now. */
+    val missing: Set<String>
+        get() = (saved.dock + saved.hidden).filterTo(LinkedHashSet()) { it !in installed }
+
+    /** Drops uninstalled apps from the saved dock and hidden set, so reinstalling them starts afresh. */
+    fun forget(packages: Collection<String>): Home {
+        val gone = packages.filterTo(HashSet()) { it !in installed }
+        if (gone.none { it in saved.dock || it in saved.hidden }) return this
+        return with(dock = saved.dock - gone, hidden = saved.hidden - gone)
+    }
 
     /** Focus when Home is pressed while the launcher is open. */
     val homeFocus: Focus
-        get() = (saved.lastLaunched?.takeIf { it in saved.dock } ?: saved.dock.firstOrNull())
+        get() = (saved.lastLaunched?.takeIf { it in visibleDock } ?: visibleDock.firstOrNull())
             ?.let { Focus.Dock(it) } ?: Focus.GridStart
 
     /** Focus when coming back from an app: the tile it was opened from, else [homeFocus]. */
@@ -104,7 +122,7 @@ class Home private constructor(
         get() {
             val app = saved.lastOpened ?: return homeFocus
             return when (saved.lastOpenedFrom) {
-                Place.Dock -> Focus.Dock(app).takeIf { app in saved.dock }
+                Place.Dock -> Focus.Dock(app).takeIf { app in visibleDock }
                 Place.Grid -> Focus.Grid(app).takeIf { grid.any { it.packageName == app } }
                 Place.HiddenList -> Focus.Hidden(app).takeIf { app in saved.hidden }
                 null -> null
@@ -130,7 +148,7 @@ class Home private constructor(
             if (packageName in saved.dock) Action.RemoveFromDock else Action.AddToDock,
             Action.Hide,
         )
-        Place.Dock -> listOfNotNull(Action.Move.takeIf { saved.dock.size > 1 }, Action.RemoveFromDock)
+        Place.Dock -> listOfNotNull(Action.Move.takeIf { visibleDock.size > 1 }, Action.RemoveFromDock)
         Place.HiddenList -> listOf(Action.Unhide)
     }
 
@@ -160,16 +178,22 @@ class Home private constructor(
         return neighbour?.let { Focus.Grid(it.packageName) } ?: Focus.GridStart
     }
 
-    fun startMove(packageName: String) = DockMove(packageName, saved.dock)
+    fun startMove(packageName: String) = DockMove(packageName, visibleDock)
 
-    /** Does nothing unless [order] has exactly the current dock apps. */
-    fun withDockOrder(order: List<String>): Home =
-        if (order.sorted() == saved.dock.sorted()) with(dock = order) else this
+    /**
+     * Does nothing unless [order] has exactly the dock apps shown now.
+     * Missing dock apps keep their slots, and the shown apps fill the others in the new order.
+     */
+    fun withDockOrder(order: List<String>): Home {
+        if (order.sorted() != visibleDock.sorted()) return this
+        val next = order.iterator()
+        return with(dock = saved.dock.map { if (it in installed) next.next() else it })
+    }
 
     /** Next app, else previous app, else the grid start. */
     private fun dockNeighbour(packageName: String): Focus {
-        val i = saved.dock.indexOf(packageName)
-        val neighbour = saved.dock.getOrNull(i + 1) ?: saved.dock.getOrNull(i - 1)
+        val i = visibleDock.indexOf(packageName)
+        val neighbour = visibleDock.getOrNull(i + 1) ?: visibleDock.getOrNull(i - 1)
         return neighbour?.let { Focus.Dock(it) } ?: Focus.GridStart
     }
 
@@ -205,9 +229,10 @@ class Home private constructor(
 
         private fun create(installed: List<InstalledApp>, saved: SavedState, logos: LogoCatalog): Home {
             val byPkg = installed.associateBy { it.packageName }
+            // Dock and hidden apps that are missing are kept. See [reconcile].
             val clean = SavedState(
-                dock = saved.dock.filter { it in byPkg }.distinct(),
-                hidden = saved.hidden.filterTo(LinkedHashSet()) { it in byPkg },
+                dock = saved.dock.distinct(),
+                hidden = saved.hidden,
                 lastLaunched = saved.lastLaunched?.takeIf { it in byPkg },
                 lastOpened = saved.lastOpened?.takeIf { it in byPkg },
                 lastOpenedFrom = saved.lastOpenedFrom.takeIf { saved.lastOpened in byPkg },
