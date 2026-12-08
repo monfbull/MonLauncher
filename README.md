@@ -42,7 +42,7 @@ Requires Android 11 or newer.
 | Device | Status | Notes |
 |---|---|---|
 | Onn 4K Plus | Confirmed | Main test device |
-| Google TV Streamer | Should work | Android 14 |
+| Google TV Streamer | Confirmed | Android 14 |
 | Chromecast with Google TV (4K and HD) | Should work | Android 12 or 14, depending on updates |
 | Onn 4K Pro | Should work | |
 | NVIDIA Shield TV | Should work | Android 11. Tested on the Android 11 Android TV emulator, not yet on a real Shield |
