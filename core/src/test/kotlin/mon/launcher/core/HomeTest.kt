@@ -454,6 +454,20 @@ class HomeTest {
     }
 
     @Test
+    fun `a move that leaves the apps A to Z saves no custom order`() {
+        val home = Home.start(listOf(app("a"), app("b"), app("c")), SavedState(), defaults, LogoCatalog())
+
+        val unmoved = home.withOrder(home.startMove("b", Place.Grid, columns = 2))
+        val moved = home.withOrder(home.startMove("c", Place.Grid, columns = 2).step(-1))
+        val movedBack = moved.withOrder(moved.startMove("c", Place.Grid, columns = 2).step(1))
+
+        assertEquals(false, unmoved.hasCustomOrder)
+        assertEquals(true, moved.hasCustomOrder)
+        assertEquals(false, movedBack.hasCustomOrder)
+        assertEquals(listOf("a", "b", "c"), movedBack.grid.map { it.packageName })
+    }
+
+    @Test
     fun `sorting A to Z drops the custom order`() {
         val home = Home.start(listOf(app("a"), app("b")), SavedState(appOrder = listOf("b", "a")), defaults, LogoCatalog())
 

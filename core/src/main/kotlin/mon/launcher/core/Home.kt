@@ -259,7 +259,10 @@ class Home private constructor(
                 // The page's apps fill their own slots in the new order; the other page's apps keep theirs.
                 val moved = shown.toHashSet()
                 val next = move.order.iterator()
-                with(appOrder = appOrder.map { if (it in moved) next.next() else it })
+                val order = appOrder.map { if (it in moved) next.next() else it }
+                // Back in A to Z order, e.g. a move that ended where it started: no custom order to sort.
+                val alphabetical = installed.values.sortedWith(byLabel).map { it.packageName }
+                with(appOrder = if (order.filter { it in installed } == alphabetical) emptyList() else order)
             }
         }
     }
