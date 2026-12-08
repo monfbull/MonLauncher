@@ -1,5 +1,25 @@
 package mon.launcher
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -87,11 +107,11 @@ fun UpdatePanel(release: Release, onDismiss: () -> Unit) {
             style = PanelText.heading,
         )
         PanelNote("You have ${BuildConfig.VERSION_NAME}" + sizeText(release.apkSize))
-        Headlines(Updates.headlines(release.notes))
-
         val install = remember { FocusRequester() }
         // Also after a download, which hides the buttons while it runs.
         val downloading = step is Step.Downloading
+        Headlines(Updates.headlines(release.notes), below = if (downloading) null else install)
+
         LaunchedEffect(downloading) { if (!downloading) awaitFocus { install } }
         val waiting = installState == InstallState.Waiting && step == Step.Ready
         when (val current = step) {
@@ -121,28 +141,86 @@ fun UpdatePanel(release: Release, onDismiss: () -> Unit) {
 private fun sizeText(bytes: Long): String =
     if (bytes <= 0) "" else String.format(Locale.getDefault(), "  ·  %.1f MB", bytes / 1_000_000.0)
 
-/** The release's "What's new" headlines, one line each. The full notes stay on GitHub. */
+/**
+ * The release's "What's new" headlines, one line each. The full notes stay on GitHub.
+ * A long list scrolls inside a box with a scroll bar: Up from the buttons focuses it, then Up and Down
+ * scroll, and Down at the end moves on to the buttons.
+ */
 @Composable
-private fun Headlines(lines: List<String>) {
+private fun Headlines(lines: List<String>, below: FocusRequester?) {
     if (lines.isEmpty()) return
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val step = with(LocalDensity.current) { 72.dp.toPx() }
+    val scrolls = scroll.maxValue > 0
+    var focused by remember { mutableStateOf(false) }
+    val lit by animateFloatAsState(if (focused) 1f else 0f, tween(160), label = "notesLit")
     Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         BasicText(
             "What's new",
-            Modifier.padding(start = 14.dp, end = 14.dp, bottom = 2.dp),
+            Modifier.padding(start = 14.dp, end = 14.dp, bottom = 4.dp),
             style = PanelText.row.copy(fontWeight = FontWeight.SemiBold),
         )
-        // A long list is cut, so the panel always fits on screen.
-        lines.take(MAX_HEADLINES).forEach { line ->
-            Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 3.dp)) {
-                BasicText("•", Modifier.padding(end = 10.dp), style = PanelText.note)
-                BasicText(line, style = PanelText.note, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = NOTES_HEIGHT)
+                .focusSurface({ lit }, TILE_CORNER)
+                // Down at the end goes to Install, not whichever button is nearest the list's middle.
+                .focusProperties { if (below != null) down = below }
+                .onFocusChanged { focused = it.isFocused }
+                .onKeyEvent {
+                    val by = when (it.key) {
+                        Key.DirectionUp -> -step
+                        Key.DirectionDown -> step
+                        else -> return@onKeyEvent false
+                    }
+                    // At either end the key moves focus on instead.
+                    val canMove = if (by < 0) scroll.value > 0 else scroll.value < scroll.maxValue
+                    if (canMove && it.type == KeyEventType.KeyDown) scope.launch { scroll.animateScrollBy(by) }
+                    canMove
+                }
+                .then(if (scrolls) Modifier.focusable() else Modifier),
+        ) {
+            Column(
+                Modifier
+                    .verticalScroll(scroll)
+                    .padding(start = 14.dp, end = if (scrolls) 26.dp else 14.dp, top = 4.dp, bottom = 6.dp),
+            ) {
+                lines.forEach { line ->
+                    Row(Modifier.padding(top = 3.dp)) {
+                        BasicText("•", Modifier.padding(end = 10.dp), style = PanelText.note)
+                        BasicText(line, style = PanelText.note, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
+            if (scrolls) ScrollBar(scroll, { lit }, Modifier.matchParentSize())
         }
-        if (lines.size > MAX_HEADLINES) PanelNote("and ${lines.size - MAX_HEADLINES} more", Modifier.padding(top = 2.dp))
     }
 }
 
-private const val MAX_HEADLINES = 8
+/** About six headlines. Longer lists scroll. */
+private val NOTES_HEIGHT = 176.dp
+
+/** A thin bar on the right showing how much of the list is visible and where. Brighter while focused. */
+@Composable
+private fun ScrollBar(scroll: ScrollState, lit: () -> Float, modifier: Modifier) {
+    Canvas(modifier) {
+        val width = 4.dp.toPx()
+        val inset = 8.dp.toPx()
+        val x = size.width - inset - width
+        val trackTop = inset
+        val track = size.height - 2 * inset
+        if (track <= 0f) return@Canvas
+        val radius = CornerRadius(width / 2)
+        drawRoundRect(Color.White.copy(alpha = 0.12f), Offset(x, trackTop), Size(width, track), radius)
+        // Read while drawing, so scrolling redraws the bar without recomposing.
+        val visible = size.height / (size.height + scroll.maxValue)
+        val thumb = (track * visible).coerceAtLeast(24.dp.toPx())
+        val top = trackTop + (track - thumb) * scroll.value / scroll.maxValue.coerceAtLeast(1)
+        drawRoundRect(Color.White.copy(alpha = 0.45f + 0.4f * lit()), Offset(x, top), Size(width, thumb), radius)
+    }
+}
 
 @Composable
 private fun ProgressBar(progress: Float) {
