@@ -19,7 +19,10 @@ Early beta.
 ## Features
 
 - Dock and app grid
+- Rearrange apps on the dock, the grid and the hidden apps page, or sort them A to Z again
 - Hide apps you don't use
+- Weather under the clock, for a city you pick
+- Updates from inside the app: Settings shows when a new version is out, and installs it
 - Custom wallpapers: pick one from Download, or send one from your phone or computer by scanning a QR code
 - Icon pack support
 - Navigation sounds, with on/off and volume settings
@@ -113,7 +116,9 @@ A system update can turn the stock home screen back on. If that happens, run ste
 
 ### Updating
 
-Install the new APK over the old one: enter the Downloader code or link again, or run `adb install -r MonLauncher.apk`. Your dock, hidden apps, settings and wallpapers stay. There's no need to uninstall first or to set MonLauncher as default again.
+From 0.3.0-beta.1 on, MonLauncher updates itself. When a new version is out, a dot appears on the settings button and Settings shows **Update available**. Pick it, then **Install**. The first time, Android asks you to allow MonLauncher to install apps: turn it on in the screen that opens, then come back and press Install again. Android asks you to confirm each update. MonLauncher checks GitHub once a day while the home screen is showing, and when you open Settings.
+
+Versions before 0.3.0-beta.1 can't update themselves, so install that one by hand. Install the new APK over the old one: enter the Downloader code or link again, or run `adb install -r MonLauncher.apk`. Your dock, hidden apps, settings and wallpapers stay. There's no need to uninstall first or to set MonLauncher as default again.
 
 If the TV asks which home app to use after updating, choose MonLauncher.
 

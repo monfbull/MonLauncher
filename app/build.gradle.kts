@@ -14,8 +14,8 @@ android {
         minSdk = 30
         targetSdk = 34
         // Increase versionCode for every distributed build.
-        versionCode = 4
-        versionName = "0.2.0-beta.2-dev"
+        versionCode = 5
+        versionName = "0.3.0-beta.1"
         // -PupdateFeed=<url> points the update check somewhere else, for testing an update before it's released.
         // Such a build may also use plain http (e.g. a computer reached through adb reverse). Never distribute one.
         val updateFeed = project.findProperty("updateFeed")?.toString().orEmpty()
