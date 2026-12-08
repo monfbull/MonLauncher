@@ -16,7 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -154,7 +155,7 @@ fun PanelRow(
                 scaleX = scale
                 scaleY = scale
             }
-            .focusSurface(lit, ROW_CORNER)
+            .focusSurface({ lit }, ROW_CORNER)
             .focusRequester(requester)
             .onFocusChanged {
                 if (it.isFocused && !focused) sounds?.focusMoved()
@@ -200,7 +201,11 @@ fun PanelButton(text: String, requester: FocusRequester, onSelect: () -> Unit, m
                 scaleX = scale
                 scaleY = scale
             }
-            .background(lerp(Color.White.copy(alpha = 0.14f), Color.White, lit), RoundedCornerShape(ROW_CORNER))
+            // Read while drawing, so the fade doesn't recompose the button on every frame.
+            .drawBehind {
+                val radius = ROW_CORNER.toPx()
+                drawRoundRect(lerp(Color.White.copy(alpha = 0.14f), Color.White, lit), cornerRadius = CornerRadius(radius))
+            }
             .focusRequester(requester)
             .onFocusChanged {
                 if (it.isFocused && !focused) sounds?.focusMoved()
@@ -221,7 +226,7 @@ fun PanelButton(text: String, requester: FocusRequester, onSelect: () -> Unit, m
             .padding(horizontal = 36.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(text, style = PanelText.row.copy(color = lerp(Color.White, Color(0xFF16161A), lit)))
+        BasicText(text, style = PanelText.row, color = { lerp(Color.White, Color(0xFF16161A), lit) })
     }
 }
 

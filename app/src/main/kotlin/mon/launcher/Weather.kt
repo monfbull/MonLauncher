@@ -166,7 +166,7 @@ fun CitySearchPanel(onPick: (City) -> Unit, onDismiss: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 2.dp)
-                .focusSurface(lit, TILE_CORNER)
+                .focusSurface({ lit }, TILE_CORNER)
                 .focusRequester(field)
                 .onFocusChanged { focused = it.isFocused }
                 .padding(horizontal = 14.dp, vertical = 12.dp),

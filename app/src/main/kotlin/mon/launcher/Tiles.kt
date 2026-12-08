@@ -176,8 +176,8 @@ private fun FocusableTile(
     modifier: Modifier = Modifier,
     corner: Dp = TILE_CORNER,
     opensApp: Boolean = false,
-    /** [lit] goes from 0 (not focused) to 1 (focused). */
-    surface: Modifier.(lit: Float) -> Modifier = { lit -> tileSurface(lit, corner) },
+    /** [lit] gives 0 (not focused) to 1 (focused). Read it only while drawing, so animating doesn't recompose. */
+    surface: Modifier.(lit: () -> Float) -> Modifier = { lit -> tileSurface(lit, corner) },
     content: @Composable BoxScope.() -> Unit,
 ) {
     val sounds = LocalSounds.current
@@ -191,14 +191,14 @@ private fun FocusableTile(
         if (focused && SystemClock.uptimeMillis() - shownAt < INITIAL_FOCUS_MS) litAnim.snapTo(target)
         else litAnim.animateTo(target, tween(180))
     }
-    val lit = litAnim.value
+    val lit = { litAnim.value }
     val dip by animateFloatAsState(if (pressing && !longPressed) 0.93f else 1f, tween(110), label = "tileDip")
 
     Box(
         modifier
             .size(size)
             .graphicsLayer {
-                val scale = (1f + FOCUS_GROWTH * lit) * dip
+                val scale = (1f + FOCUS_GROWTH * lit()) * dip
                 scaleX = scale
                 scaleY = scale
             }

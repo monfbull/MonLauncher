@@ -7,10 +7,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -80,20 +81,31 @@ fun Modifier.dockGlass(
 private val graphiteTop = Color(0xFF5C5C63).copy(alpha = 0.38f)
 private val graphiteBottom = Color(0xFF3E3E44).copy(alpha = 0.38f)
 
-/** [lit] goes from 0 (not focused) to 1 (focused). */
-fun Modifier.tileSurface(lit: Float, corner: Dp, rimBright: Float = 0.32f): Modifier = drawWithContent {
+/**
+ * [lit] goes from 0 (not focused) to 1 (focused). It's read only while drawing, so a focus animation
+ * redraws the tile on each frame without recomposing it. The brushes are made once per size, and faded
+ * with alpha.
+ */
+fun Modifier.tileSurface(lit: () -> Float, corner: Dp, rimBright: Float = 0.32f): Modifier = drawWithCache {
     val radius = CornerRadius(corner.toPx())
-    // The resting and focused shadows, crossfaded. Each is rendered once, see [shadowOutside].
-    if (lit < 1f) shadowOutside(radius, blur = 10.dp.toPx(), dropY = 3.dp.toPx(), alpha = 0.32f * (1f - lit))
-    if (lit > 0f) shadowOutside(radius, blur = 24.dp.toPx(), dropY = 10.dp.toPx(), alpha = 0.50f * lit)
-    drawRoundRect(Brush.verticalGradient(0f to graphiteTop, 1f to graphiteBottom), cornerRadius = radius)
-    drawContent()
-    if (lit > 0f) {
-        drawRoundRect(
-            Brush.verticalGradient(0f to Color.White.copy(alpha = 0.07f * lit), 0.45f to Color.Transparent),
-            cornerRadius = radius,
-        )
-        rim(radius, bright = rimBright * lit, dim = 0.10f * lit, width = 1.dp.toPx())
+    val body = Brush.verticalGradient(0f to graphiteTop, 1f to graphiteBottom)
+    val sheen = Brush.verticalGradient(0f to Color.White.copy(alpha = 0.07f), 0.45f to Color.Transparent)
+    val rim = Rim(size, radius, bright = rimBright, dim = 0.10f, width = 1.dp.toPx())
+    val restBlur = 10.dp.toPx()
+    val restDrop = 3.dp.toPx()
+    val litBlur = 24.dp.toPx()
+    val litDrop = 10.dp.toPx()
+    onDrawWithContent {
+        val lit = lit()
+        // The resting and focused shadows, crossfaded. Each is rendered once, see [shadowOutside].
+        if (lit < 1f) shadowOutside(radius, blur = restBlur, dropY = restDrop, alpha = 0.32f * (1f - lit))
+        if (lit > 0f) shadowOutside(radius, blur = litBlur, dropY = litDrop, alpha = 0.50f * lit)
+        drawRoundRect(body, cornerRadius = radius)
+        drawContent()
+        if (lit > 0f) {
+            drawRoundRect(sheen, cornerRadius = radius, alpha = lit)
+            rim.draw(this, lit)
+        }
     }
 }
 
@@ -156,54 +168,62 @@ private fun DrawScope.shadowOutside(radius: CornerRadius, blur: Float, dropY: Fl
     }
 }
 
-/** Only drawn when focused, e.g. panel rows. */
-fun Modifier.focusSurface(lit: Float, corner: Dp): Modifier = drawWithContent {
-    if (lit > 0f) {
-        val radius = CornerRadius(corner.toPx())
-        // Fades in at full size, so it's rendered once. See [shadowOutside].
-        shadowOutside(radius, blur = 12.dp.toPx(), dropY = 5.dp.toPx(), alpha = 0.38f * lit)
-        drawRoundRect(
-            Brush.verticalGradient(0f to graphiteTop.copy(alpha = 0.75f * lit), 1f to graphiteBottom.copy(alpha = 0.75f * lit)),
-            cornerRadius = radius,
-        )
-        drawContent()
-        drawRoundRect(
-            Brush.verticalGradient(0f to Color.White.copy(alpha = 0.08f * lit), 0.45f to Color.Transparent),
-            cornerRadius = radius,
-        )
-        rim(radius, bright = 0.32f * lit, dim = 0.10f * lit, width = 1.dp.toPx())
-    } else {
-        drawContent()
+/** Only drawn when focused, e.g. panel rows. [lit] is read while drawing, see [tileSurface]. */
+fun Modifier.focusSurface(lit: () -> Float, corner: Dp): Modifier = drawWithCache {
+    val radius = CornerRadius(corner.toPx())
+    val body = Brush.verticalGradient(0f to graphiteTop.copy(alpha = 0.75f), 1f to graphiteBottom.copy(alpha = 0.75f))
+    val sheen = Brush.verticalGradient(0f to Color.White.copy(alpha = 0.08f), 0.45f to Color.Transparent)
+    val rim = Rim(size, radius, bright = 0.32f, dim = 0.10f, width = 1.dp.toPx())
+    val blur = 12.dp.toPx()
+    val drop = 5.dp.toPx()
+    onDrawWithContent {
+        val lit = lit()
+        if (lit > 0f) {
+            // Fades in at full size, so it's rendered once. See [shadowOutside].
+            shadowOutside(radius, blur = blur, dropY = drop, alpha = 0.38f * lit)
+            drawRoundRect(body, cornerRadius = radius, alpha = lit)
+            drawContent()
+            drawRoundRect(sheen, cornerRadius = radius, alpha = lit)
+            rim.draw(this, lit)
+        } else {
+            drawContent()
+        }
     }
 }
 
-fun Modifier.buttonGlass(backdrop: ImageBitmap?, screen: IntSize, lit: Float, corner: Dp): Modifier =
-    drawWithContent {
+/** [lit] is read while drawing, see [tileSurface]. */
+fun Modifier.buttonGlass(backdrop: ImageBitmap?, screen: IntSize, lit: () -> Float, corner: Dp): Modifier =
+    drawWithCache {
         val radius = CornerRadius(corner.toPx())
-        if (lit > 0f) {
-            shadowOutside(radius, blur = 14.dp.toPx(), dropY = 7.dp.toPx(), alpha = 0.45f * lit)
-        }
-        drawContent()
-        if (lit > 0f) {
-            drawRoundRect(Color.White.copy(alpha = 0.10f * lit), cornerRadius = radius)
-            rim(radius, bright = 0.32f * lit, dim = 0.10f * lit, width = 1.dp.toPx())
+        val rim = Rim(size, radius, bright = 0.32f, dim = 0.10f, width = 1.dp.toPx())
+        val blur = 14.dp.toPx()
+        val drop = 7.dp.toPx()
+        onDrawWithContent {
+            val lit = lit()
+            if (lit > 0f) shadowOutside(radius, blur = blur, dropY = drop, alpha = 0.45f * lit)
+            drawContent()
+            if (lit > 0f) {
+                drawRoundRect(Color.White.copy(alpha = 0.10f), cornerRadius = radius, alpha = lit)
+                rim.draw(this, lit)
+            }
         }
     }.dockGlass(backdrop, screen, corner, rimStrength = 1.6f) // brighter rim: it sits alone on the wallpaper
 
-/** Rim highlight, brightest at the top-left. */
-private fun DrawScope.rim(radius: CornerRadius, bright: Float, dim: Float, width: Float) {
-    val inset = width / 2
-    drawRoundRect(
-        brush = Brush.linearGradient(
-            0f to Color.White.copy(alpha = bright),
-            0.5f to Color.White.copy(alpha = dim),
-            1f to Color.White.copy(alpha = (bright + dim) / 2.5f),
-            start = Offset.Zero,
-            end = Offset(size.width, size.height),
-        ),
-        topLeft = Offset(inset, inset),
-        size = size.copy(width = size.width - width, height = size.height - width),
-        cornerRadius = CornerRadius(radius.x - inset, radius.y - inset),
-        style = Stroke(width),
+/** Rim highlight, brightest at the top-left. Made once per size, then drawn at any strength. */
+private class Rim(size: Size, radius: CornerRadius, bright: Float, dim: Float, private val width: Float) {
+    private val inset = width / 2
+    private val brush = Brush.linearGradient(
+        0f to Color.White.copy(alpha = bright),
+        0.5f to Color.White.copy(alpha = dim),
+        1f to Color.White.copy(alpha = (bright + dim) / 2.5f),
+        start = Offset.Zero,
+        end = Offset(size.width, size.height),
     )
+    private val topLeft = Offset(inset, inset)
+    private val rimSize = size.copy(width = size.width - width, height = size.height - width)
+    private val corner = CornerRadius(radius.x - inset, radius.y - inset)
+    private val stroke = Stroke(width)
+
+    fun draw(scope: DrawScope, alpha: Float) =
+        scope.drawRoundRect(brush, topLeft, rimSize, corner, alpha = alpha, style = stroke)
 }
