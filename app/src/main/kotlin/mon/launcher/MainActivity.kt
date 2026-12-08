@@ -64,6 +64,8 @@ class MainActivity : ComponentActivity() {
     private val brokenWallpapers = HashSet<String>()
     /** When true, the lateinit fields are not set. */
     private var recovering = false
+    /** Set when [onTrimMemory] dropped the grid pictures, so they're loaded again on return. */
+    private var picturesTrimmed = false
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -190,6 +192,12 @@ class MainActivity : ComponentActivity() {
         // check covers anything it missed, without re-reading every app's label on each return to Home.
         if (packagesChangedSinceRead()) refreshApps()
         refreshWallpaper()
+        // Load the grid pictures again in the background, so opening and scrolling the grid doesn't load
+        // them while it moves. The dock's were kept. Hidden apps load when their page opens, as at start.
+        if (picturesTrimmed) {
+            picturesTrimmed = false
+            home?.let { current -> lifecycleScope.launch { images.preload(current.grid + current.dock) } }
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
@@ -230,6 +238,7 @@ class MainActivity : ComponentActivity() {
         if (recovering || level < TRIM_MEMORY_UI_HIDDEN) return
         wallpapers.clearThumbnails()
         images.keepOnly(home?.dock.orEmpty())
+        picturesTrimmed = true
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
