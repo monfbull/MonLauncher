@@ -36,7 +36,10 @@ param(
     # and runs slower until Android does it in the background, so use this when comparing builds
     # installed at different times. Android 14 compiles to speed-profile even when asked for speed: the
     # state each result records ("compiled") is what was measured.
-    [switch]$CompileFirst
+    [switch]$CompileFirst,
+    # With -FramesOnly: before each round, open Android settings and come back, as after using an app.
+    # Hiding the launcher frees the grid pictures, so this measures opening the grid after a return.
+    [switch]$ReturnFromApp
 )
 
 $ErrorActionPreference = 'Stop'
@@ -169,6 +172,11 @@ function Invoke-FrameScenario {
     Reset-ToHome
     Invoke-TvShell "dumpsys gfxinfo $Launcher reset" | Out-Null
     for ($round = 0; $round -lt 2; $round++) {
+        if ($ReturnFromApp) {
+            Invoke-TvShell 'am start -W -a android.settings.SETTINGS' | Out-Null
+            Start-Sleep -Seconds 2
+            Reset-ToHome
+        }
         Send-TvKey Right -Times 4 -DelayMs 400
         Send-TvKey Left -Times 4 -DelayMs 400
         Send-TvKey Down -DelayMs 1200       # opens the grid
