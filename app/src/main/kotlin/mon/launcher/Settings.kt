@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mon.launcher.core.City
+import mon.launcher.core.Release
 
 data class LauncherSettings(
     val soundsOn: Boolean = true,
@@ -126,12 +127,15 @@ fun SettingsPanel(
     onChange: (LauncherSettings) -> Unit,
     onOpenWallpapers: () -> Unit,
     onShowWelcome: () -> Unit,
-    /** The row shows only when some apps are hidden. It's the way back to them when no app is left on the grid. */
+    /** With [customOrder], decides whether the Apps row shows. */
     hiddenCount: Int,
     onOpenHidden: () -> Unit,
-    /** The sort row shows only once apps have been rearranged. */
     customOrder: Boolean,
     onSortApps: () -> Unit,
+    /** A newer release, shown as the first row. */
+    update: Release?,
+    /** Opening Settings looks for an update, unless it looked a few minutes ago. */
+    onCheckUpdate: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sounds = LocalSounds.current
@@ -140,6 +144,9 @@ fun SettingsPanel(
     var showIconPacks by remember { mutableStateOf(false) }
     var showWeather by remember { mutableStateOf(false) }
     var showCitySearch by remember { mutableStateOf(false) }
+    var showUpdate by remember { mutableStateOf(false) }
+    var showApps by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { onCheckUpdate() }
     val iconPacks = remember { IconPacks(context) }
     // Looked up off the main thread, and again only when the choice changes. Null until loaded.
     val iconPackName by produceState<String?>(null, settings.iconPack) {
@@ -151,7 +158,16 @@ fun SettingsPanel(
     }
     GlassPanel("Settings", width = 440.dp, onDismiss = onDismiss) {
         val first = remember { FocusRequester() }
-        LaunchedEffect(Unit) { awaitFocus { first } }
+        val updateRow = remember { FocusRequester() }
+        // The update row, if there was one when Settings opened.
+        val updateFirst = remember { update != null }
+        LaunchedEffect(Unit) { awaitFocus { if (updateFirst) updateRow else first } }
+        update?.let { release ->
+            PanelRow(updateRow, onSelect = { showUpdate = true }) {
+                BasicText("Update available", style = PanelText.row)
+                BasicText("${release.version}  ›", style = PanelText.value, maxLines = 1)
+            }
+        }
         // Most remotes have no button for this, and MonLauncher replaces the home screen that links to it.
         PanelRow(first, onSelect = { openAndroidSettings(context) }) {
             BasicText("Android settings", style = PanelText.row)
@@ -190,15 +206,11 @@ fun SettingsPanel(
             BasicText("Icon pack", style = PanelText.row)
             BasicText("${iconPackName.orEmpty()}  ›", style = PanelText.value, maxLines = 1)
         }
-        if (hiddenCount > 0) {
-            PanelRow(remember { FocusRequester() }, onSelect = onOpenHidden) {
-                BasicText("Hidden apps", style = PanelText.row)
-                BasicText("$hiddenCount  ›", style = PanelText.value)
-            }
-        }
-        if (customOrder) {
-            PanelRow(remember { FocusRequester() }, onSelect = onSortApps) {
-                BasicText("Sort apps A to Z", style = PanelText.row)
+        // Only when there's something in it.
+        if (hiddenCount > 0 || customOrder) {
+            PanelRow(remember { FocusRequester() }, onSelect = { showApps = true }) {
+                BasicText("Apps", style = PanelText.row)
+                BasicText(if (hiddenCount > 0) "$hiddenCount hidden  ›" else "›", style = PanelText.value)
             }
         }
         PanelRow(
@@ -220,6 +232,10 @@ fun SettingsPanel(
             BasicText("${BuildConfig.VERSION_NAME}  ›", style = PanelText.value)
         }
     }
+    if (showApps) {
+        AppsSettingsPanel(hiddenCount, onOpenHidden, customOrder, onSortApps, onDismiss = { showApps = false })
+    }
+    if (showUpdate) update?.let { UpdatePanel(it, onDismiss = { showUpdate = false }) }
     if (showWeather) WeatherPanel(settings, onChange, onDismiss = { showWeather = false })
     if (showCitySearch) {
         CitySearchPanel(
@@ -238,6 +254,34 @@ fun SettingsPanel(
             onPick = { pack -> onChange(settings.copy(iconPack = pack ?: "")) },
             onDismiss = { showIconPacks = false },
         )
+    }
+}
+
+/** Hidden apps and the app order, opened from the Apps row in Settings. */
+@Composable
+private fun AppsSettingsPanel(
+    hiddenCount: Int,
+    onOpenHidden: () -> Unit,
+    customOrder: Boolean,
+    onSortApps: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    GlassPanel("Apps", width = 440.dp, onDismiss = onDismiss) {
+        val first = remember { FocusRequester() }
+        LaunchedEffect(Unit) { awaitFocus { first } }
+        // The way back to hidden apps when no app is left on the grid.
+        if (hiddenCount > 0) {
+            PanelRow(first, onSelect = onOpenHidden) {
+                BasicText("Hidden apps", style = PanelText.row)
+                BasicText("$hiddenCount  ›", style = PanelText.value)
+            }
+        }
+        // Shows only once apps have been rearranged.
+        if (customOrder) {
+            PanelRow(if (hiddenCount > 0) remember { FocusRequester() } else first, onSelect = onSortApps) {
+                BasicText("Sort apps A to Z", style = PanelText.row)
+            }
+        }
     }
 }
 

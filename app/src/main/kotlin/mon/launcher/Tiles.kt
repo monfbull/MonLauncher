@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -47,6 +48,8 @@ import androidx.compose.ui.unit.sp
 import mon.launcher.core.Tile
 
 private val tileShape = RoundedCornerShape(TILE_CORNER)
+/** Light blue, so it reads as news rather than an error. */
+private val BADGE = Color(0xFF5AC8FA)
 
 /** Focus within this time of a tile appearing snaps instead of animating. */
 private const val INITIAL_FOCUS_MS = 600L
@@ -151,6 +154,8 @@ fun SettingsButton(
     requester: FocusRequester,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** A small dot that says Settings has something new, like an update. */
+    badge: Boolean = false,
 ) {
     val corner = SETTINGS_BUTTON.width / 2
     FocusableTile(
@@ -159,6 +164,16 @@ fun SettingsButton(
         surface = { lit -> buttonGlass(backdrop, screen, lit, corner) },
     ) {
         Image(painterResource(R.drawable.ic_settings), "Settings", Modifier.size(26.dp), alpha = 0.9f)
+        if (badge) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 9.dp, end = 9.dp)
+                    .size(9.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(BADGE),
+            )
+        }
     }
 }
 

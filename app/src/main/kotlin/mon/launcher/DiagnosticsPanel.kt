@@ -27,7 +27,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import mon.launcher.core.Release
 
 /** How long the phone pages stay available, in minutes. */
 const val LAN_PAGE_MINUTES = 10
@@ -188,6 +192,7 @@ fun RecoveryScreen(onTryAgain: () -> Unit, onReset: () -> Unit) {
         PanelNote("MonLauncher stopped several times in a row", style = PanelText.heading)
         PanelNote("Sending diagnostics to the developer helps get this fixed.", Modifier.padding(bottom = 8.dp))
         PanelRow(first, onSelect = onTryAgain) { BasicText("Try again", style = PanelText.row) }
+        UpdateRow()
         PanelRow(remember { FocusRequester() }, onSelect = { sharing = true }) {
             BasicText("Send diagnostics to a phone", style = PanelText.row)
             BasicText("›", style = PanelText.value)
@@ -203,4 +208,59 @@ fun RecoveryScreen(onTryAgain: () -> Unit, onReset: () -> Unit) {
         }
     }
     if (sharing) DiagnosticsSharePanel(onDismiss = { sharing = false })
+}
+
+private sealed interface UpdateCheck {
+    data object Checking : UpdateCheck
+    data object Latest : UpdateCheck
+    data object Failed : UpdateCheck
+    data class Found(val release: Release) : UpdateCheck
+}
+
+/**
+ * Looks for a newer release as soon as the recovery screen shows, so a fixed version can be installed
+ * even when this one can't start.
+ */
+@Composable
+private fun UpdateRow() {
+    val context = LocalContext.current
+    val updater = remember { Updater(context) }
+    val scope = rememberCoroutineScope()
+    var check by remember { mutableStateOf<UpdateCheck>(UpdateCheck.Checking) }
+    var showUpdate by remember { mutableStateOf(false) }
+    fun run() {
+        check = UpdateCheck.Checking
+        scope.launch {
+            check = try {
+                updater.check()?.let { UpdateCheck.Found(it) } ?: UpdateCheck.Latest
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logProblem("Couldn't check for updates", e)
+                UpdateCheck.Failed
+            }
+        }
+    }
+    LaunchedEffect(Unit) { run() }
+    PanelRow(
+        remember { FocusRequester() },
+        onSelect = {
+            when (check) {
+                UpdateCheck.Checking -> Unit
+                is UpdateCheck.Found -> showUpdate = true
+                else -> run()
+            }
+        },
+    ) {
+        val (label, value) = when (val current = check) {
+            UpdateCheck.Checking -> "Checking for updates…" to ""
+            UpdateCheck.Latest -> "No newer version yet" to "Check again"
+            UpdateCheck.Failed -> "Couldn't check for updates" to "Try again"
+            is UpdateCheck.Found -> "Update to ${current.release.version}" to "›"
+        }
+        BasicText(label, style = PanelText.row)
+        BasicText(value, style = PanelText.value)
+    }
+    val found = check as? UpdateCheck.Found
+    if (showUpdate && found != null) UpdatePanel(found.release, onDismiss = { showUpdate = false })
 }

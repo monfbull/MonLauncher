@@ -16,6 +16,11 @@ android {
         // Increase versionCode for every distributed build.
         versionCode = 4
         versionName = "0.2.0-beta.2-dev"
+        // -PupdateFeed=<url> points the update check somewhere else, for testing an update before it's released.
+        // Such a build may also use plain http (e.g. a computer reached through adb reverse). Never distribute one.
+        val updateFeed = project.findProperty("updateFeed")?.toString().orEmpty()
+        buildConfigField("String", "UPDATE_FEED_OVERRIDE", "\"$updateFeed\"")
+        manifestPlaceholders["cleartext"] = updateFeed.startsWith("http://").toString()
     }
     // Reads keystore.properties (not in the repo).
     // Every release must use the same key, or it won't install as an update.

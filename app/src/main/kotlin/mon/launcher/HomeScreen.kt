@@ -91,6 +91,7 @@ import mon.launcher.core.TileMove
 import mon.launcher.core.Focus
 import mon.launcher.core.Home
 import mon.launcher.core.Place
+import mon.launcher.core.Release
 import mon.launcher.core.Tile
 import mon.launcher.core.Weather
 import mon.launcher.core.WeatherReading
@@ -173,6 +174,12 @@ fun HomeScreen(
     onReorder: (TileMove) -> Unit,
     /** Back to A to Z on the grid and the hidden page. */
     onSortApps: () -> Unit,
+    /** A newer release, if one was found. */
+    update: Release?,
+    onCheckUpdate: () -> Unit,
+    /** Open the update panel straight away, after Android restarted MonLauncher to allow installs. */
+    resumeUpdate: Boolean,
+    onUpdateResumed: () -> Unit,
     showWelcome: Boolean,
     onShowWelcome: () -> Unit,
     onWelcomeDone: () -> Unit,
@@ -367,6 +374,7 @@ fun HomeScreen(
                     screen = screen,
                     requester = settingsFocus,
                     onClick = { showSettings = true },
+                    badge = update != null,
                     modifier = Modifier.onFocusChanged { if (it.hasFocus) focusedTile.packageName = null }.onPreviewKeyEvent {
                         val current = home
                         if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && current != null) {
@@ -479,11 +487,15 @@ fun HomeScreen(
                         showSettings = false
                         onSortApps()
                     },
+                    update = update,
+                    onCheckUpdate = onCheckUpdate,
                     onDismiss = { showSettings = false },
                 )
             }
 
             if (showWelcome && home != null) WelcomePanel(onDismiss = onWelcomeDone)
+
+            if (resumeUpdate && home != null) update?.let { UpdatePanel(it, onDismiss = onUpdateResumed) }
 
             if (showWallpapers) {
                 WallpaperManager(

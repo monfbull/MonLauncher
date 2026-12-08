@@ -30,6 +30,8 @@ import mon.launcher.core.Action
 import mon.launcher.core.Focus
 import mon.launcher.core.Home
 import mon.launcher.core.Place
+import mon.launcher.core.Release
+import mon.launcher.core.Updates
 import mon.launcher.core.Weather
 import mon.launcher.core.WeatherReading
 import java.io.File
@@ -43,6 +45,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var settingsStore: SettingsStore
     private lateinit var wallpapers: WallpaperLibrary
     private lateinit var weatherService: WeatherService
+    private lateinit var updater: Updater
 
     private var home by mutableStateOf<Home?>(null)
     private var wallpaper by mutableStateOf<WallpaperImages?>(null)
@@ -55,6 +58,10 @@ class MainActivity : ComponentActivity() {
     private var weather by mutableStateOf<WeatherReading?>(null)
     /** True while a fetch is in progress, so the clock can say so when it has nothing to show yet. */
     private var weatherLoading by mutableStateOf(false)
+    /** A newer release on GitHub, from the last check. */
+    private var update by mutableStateOf<Release?>(null)
+    /** Reopens the update panel after Android closed MonLauncher to turn on installs. */
+    private var resumeUpdate by mutableStateOf(false)
     private lateinit var welcome: WelcomeStore
     private var showWelcome by mutableStateOf(false)
     private var wallpaperLoad: Job? = null
@@ -103,6 +110,9 @@ class MainActivity : ComponentActivity() {
         sounds.settings = settings
         weatherService = WeatherService(this)
         weather = settings.weatherCity?.let(weatherService::cached)
+        updater = Updater(this)
+        update = updater.known()
+        resumeUpdate = updater.resumesAfterPermission() && update != null
 
         setContent {
             CompositionLocalProvider(LocalSounds provides sounds) {
@@ -133,6 +143,10 @@ class MainActivity : ComponentActivity() {
                             focusRequest = FocusRequest(Focus.GridStart)
                         }
                     },
+                    update = update,
+                    onCheckUpdate = ::checkUpdateSoon,
+                    resumeUpdate = resumeUpdate,
+                    onUpdateResumed = { resumeUpdate = false },
                     showWelcome = showWelcome,
                     onShowWelcome = { showWelcome = true },
                     onWelcomeDone = {
@@ -163,6 +177,7 @@ class MainActivity : ComponentActivity() {
         }
 
         keepWeatherFresh()
+        keepUpdateChecked()
 
         // Read now: onResume clears it before the coroutine below gets past its first disk read.
         val returnWasPending = store.returnPending()
@@ -298,9 +313,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Once a day, and only while the launcher is on screen, like the weather. */
+    private fun keepUpdateChecked() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    val last = updater.lastCheck()
+                    val wait = if (Updates.needsCheck(last, now)) {
+                        try {
+                            update = updater.check()
+                            Updates.CHECK_EVERY_MS
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            logProblem("Couldn't check for updates", e)
+                            Updates.RETRY_AFTER_MS
+                        }
+                    } else {
+                        last + Updates.CHECK_EVERY_MS - now
+                    }
+                    delay(wait)
+                }
+            }
+        }
+    }
+
+    /** When Settings opens. Skipped if the last check was only a few minutes ago. */
+    private fun checkUpdateSoon() {
+        if (!Updates.needsCheck(updater.lastCheck(), System.currentTimeMillis(), Updates.SETTINGS_CHECK_AFTER_MS)) return
+        lifecycleScope.launch {
+            try {
+                update = updater.check()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logProblem("Couldn't check for updates", e)
+            }
+        }
+    }
+
     /** Resets dock, hidden apps, settings and caches. Wallpaper photos are kept. */
     private fun resetLauncher() {
-        listOf("home", "settings", WeatherService.PREFS).forEach { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }
+        listOf("home", "settings", WeatherService.PREFS, Updater.PREFS).forEach { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }
         File(filesDir, "wallpaper").deleteRecursively()
         cacheDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
     }
