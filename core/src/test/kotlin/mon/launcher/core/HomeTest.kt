@@ -325,6 +325,44 @@ class HomeTest {
     }
 
     @Test
+    fun `losing the focused app focuses the next shown app, else the previous one`() {
+        val before = Home.start(listOf(app("a"), app("b"), app("c"), app("d")), SavedState(dock = listOf("a", "b", "c")), defaults, LogoCatalog())
+
+        val withoutB = before.reconcile(listOf(app("a"), app("c"), app("d")))
+        val withoutBC = before.reconcile(listOf(app("a"), app("d")))
+        val withoutD = before.reconcile(listOf(app("a"), app("b"), app("c")))
+
+        assertEquals(Focus.Dock("c"), withoutB.focusAfterLosing("b", Place.Dock, before))
+        assertEquals(Focus.Grid("c"), withoutB.focusAfterLosing("b", Place.Grid, before))
+        assertEquals(Focus.Dock("a"), withoutBC.focusAfterLosing("b", Place.Dock, before))
+        assertEquals(Focus.Grid("c"), withoutD.focusAfterLosing("d", Place.Grid, before))
+    }
+
+    @Test
+    fun `losing the focused app does nothing while it is still shown`() {
+        val before = homeWithDock("a", "b")
+
+        assertEquals(null, before.reconcile(listOf(app("a"), app("b"), app("vlc"))).focusAfterLosing("a", Place.Dock, before))
+    }
+
+    @Test
+    fun `losing the last app on a page falls back to the grid start, or home focus for the dock`() {
+        val before = Home.start(listOf(app("a"), app("h")), SavedState(dock = listOf("a"), hidden = setOf("h")), defaults, LogoCatalog())
+        val after = before.reconcile(emptyList())
+
+        assertEquals(Focus.GridStart, after.focusAfterLosing("a", Place.Dock, before))
+        assertEquals(Focus.GridStart, after.focusAfterLosing("a", Place.Grid, before))
+        assertEquals(Focus.GridStart, after.focusAfterLosing("h", Place.HiddenList, before))
+    }
+
+    @Test
+    fun `losing a hidden app focuses its hidden neighbour`() {
+        val before = Home.start(listOf(app("a"), app("h1"), app("h2")), SavedState(hidden = setOf("h1", "h2")), defaults, LogoCatalog())
+
+        assertEquals(Focus.Hidden("h2"), before.reconcile(listOf(app("a"), app("h2"))).focusAfterLosing("h1", Place.HiddenList, before))
+    }
+
+    @Test
     fun `saved state mentioning missing apps keeps them but shows only installed ones`() {
         val home = Home.start(listOf(app("a")), SavedState(dock = listOf("gone", "a"), lastLaunched = "gone"), defaults, LogoCatalog())
 

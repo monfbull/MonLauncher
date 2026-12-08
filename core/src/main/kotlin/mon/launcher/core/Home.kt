@@ -178,6 +178,29 @@ class Home private constructor(
         return neighbour?.let { Focus.Grid(it.packageName) } ?: Focus.GridStart
     }
 
+    /**
+     * Where focus goes when the app focused in [place] of [before] isn't shown there in this Home,
+     * for example after it was uninstalled. Null if it's still shown.
+     * The nearest app that is still shown, the next one first; else the grid start, or [homeFocus] for the dock.
+     */
+    fun focusAfterLosing(packageName: String, place: Place, before: Home): Focus? {
+        val (old, now) = when (place) {
+            Place.Dock -> before.dock to dock
+            Place.Grid -> before.grid to grid
+            Place.HiddenList -> before.hiddenApps to hiddenApps
+        }
+        val shown = now.mapTo(HashSet()) { it.packageName }
+        if (packageName in shown) return null
+        val i = old.indexOfFirst { it.packageName == packageName }
+        val candidates = old.drop(i + 1) + old.take(maxOf(i, 0)).asReversed()
+        val nearest = candidates.firstOrNull { it.packageName in shown }?.packageName
+        return when (place) {
+            Place.Dock -> nearest?.let { Focus.Dock(it) } ?: homeFocus
+            Place.Grid -> nearest?.let { Focus.Grid(it) } ?: Focus.GridStart
+            Place.HiddenList -> nearest?.let { Focus.Hidden(it) } ?: Focus.GridStart
+        }
+    }
+
     fun startMove(packageName: String) = DockMove(packageName, visibleDock)
 
     /**

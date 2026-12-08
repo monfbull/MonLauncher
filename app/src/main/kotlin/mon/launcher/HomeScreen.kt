@@ -136,6 +136,19 @@ private fun secretIndex(tiles: List<Tile>): Int? =
 
 private data class MenuTarget(val tile: Tile, val place: Place)
 
+/** A value kept across compositions that nothing redraws for. */
+private class Kept<T>(var value: T)
+
+private class FocusedTile {
+    var packageName: String? = null
+    var place: Place? = null
+
+    fun set(packageName: String, place: Place) {
+        this.packageName = packageName
+        this.place = place
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
@@ -173,6 +186,13 @@ fun HomeScreen(
     val settingsFocus = remember { FocusRequester() }
     // Last focused dock app, used when moving Down from the settings button.
     var lastDockApp by remember { mutableStateOf<String?>(null) }
+    // The focused tile, if any, so focus can move on when its app goes away. Not state: nothing redraws for it.
+    val focusedTile = remember { FocusedTile() }
+    // The Home the tiles were last shown from, to find the neighbours of a tile that has gone.
+    // Not state: it's only compared while composing.
+    val shownHome = remember { Kept(home) }
+    // Set when the focused tile's app goes away. Handled like focusRequest.
+    var lostFocus by remember { mutableStateOf<FocusRequest?>(null) }
     var screen by remember { mutableStateOf(IntSize.Zero) }
     // Plain maps: nothing observes them, and a state map would recompose every tile that read it
     // each time a new tile added its requester.
@@ -217,8 +237,9 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(focusRequest, home != null) {
-        val target = focusRequest?.target ?: return@LaunchedEffect
+    val pendingFocus = focusRequest ?: lostFocus
+    LaunchedEffect(pendingFocus, home != null) {
+        val target = pendingFocus?.target ?: return@LaunchedEffect
         val current = home ?: return@LaunchedEffect
         when (target) {
             is Focus.Dock -> {
@@ -250,13 +271,33 @@ fun HomeScreen(
                 awaitFocus { current.grid.firstOrNull()?.let { gridFocus[it.packageName] } }
             }
         }
-        onFocusHandled()
+        if (pendingFocus === lostFocus) lostFocus = null else onFocusHandled()
+    }
+
+    // An update removed the focused tile (its app was uninstalled while the launcher showed it):
+    // focus its neighbour, so the highlight doesn't vanish. Changes made here come with their own focus request.
+    // Checked while composing, not in an effect: once the tile is gone, Compose moves focus to the first
+    // tile, and that focus change would overwrite focusedTile before an effect could read it.
+    if (home !== shownHome.value) {
+        val before = shownHome.value
+        shownHome.value = home
+        val app = focusedTile.packageName
+        val place = focusedTile.place
+        val next = if (home != null && before != null && focusRequest == null && app != null && place != null) {
+            home.focusAfterLosing(app, place, before)
+        } else {
+            null
+        }
+        if (next != null) {
+            focusedTile.packageName = null
+            lostFocus = FocusRequest(next)
+        }
     }
 
     // When the overlay changes, focus its first tile (or the tile that opened the hidden page), or return to the dock.
     LaunchedEffect(overlay) {
         val current = home ?: return@LaunchedEffect
-        if (focusRequest != null) return@LaunchedEffect
+        if (focusRequest != null || lostFocus != null) return@LaunchedEffect
         if (overlay == Overlay.None) {
             val app = lastDockApp?.takeIf { app -> current.dock.any { it.packageName == app } }
                 ?: (current.homeFocus as? Focus.Dock)?.packageName
@@ -308,7 +349,7 @@ fun HomeScreen(
                     screen = screen,
                     requester = settingsFocus,
                     onClick = { showSettings = true },
-                    modifier = Modifier.onPreviewKeyEvent {
+                    modifier = Modifier.onFocusChanged { if (it.hasFocus) focusedTile.packageName = null }.onPreviewKeyEvent {
                         val current = home
                         if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && current != null) {
                             val target = lastDockApp?.takeIf { app -> current.dock.any { t -> t.packageName == app } }
@@ -360,7 +401,10 @@ fun HomeScreen(
                         requesters = dockFocus,
                         onOpenGrid = { overlay = Overlay.Grid },
                         onOpenSettingsButton = { settingsFocus.requestFocus() },
-                        onFocused = { lastDockApp = it.packageName },
+                        onFocused = {
+                            lastDockApp = it.packageName
+                            focusedTile.set(it.packageName, Place.Dock)
+                        },
                         onLaunch = { onLaunch(it.packageName, Place.Dock) },
                         onMenu = { menu = MenuTarget(it, Place.Dock) },
                     )
@@ -400,6 +444,7 @@ fun HomeScreen(
                         },
                         onLaunch = { onLaunch(it.packageName, overlay.place) },
                         onMenu = { menu = MenuTarget(it, overlay.place) },
+                        onFocused = { tile, place -> focusedTile.set(tile.packageName, place) },
                     )
                 }
             }
@@ -604,6 +649,7 @@ private fun AnimatedVisibilityScope.AppsOverlay(
     onLeaveHidden: () -> Unit,
     onLaunch: (Tile) -> Unit,
     onMenu: (Tile) -> Unit,
+    onFocused: (Tile, Place) -> Unit,
 ) {
     val sounds = LocalSounds.current
     BackHandler {
@@ -626,7 +672,7 @@ private fun AnimatedVisibilityScope.AppsOverlay(
                 label = "appsPage",
             ) { shown ->
                 if (shown == Overlay.Hidden) {
-                    AppsPage("Hidden apps", hidden, hiddenState, images, requesters, onLaunch, onMenu) { index ->
+                    AppsPage("Hidden apps", hidden, hiddenState, images, requesters, onLaunch, onMenu, { onFocused(it, Place.HiddenList) }) { index ->
                         // Right at the end of a row returns to the grid.
                         if (index % GRID_COLUMNS == GRID_COLUMNS - 1 || index == hidden.lastIndex) {
                             Modifier.opensOn(Key.DirectionRight, onLeaveHidden)
@@ -635,7 +681,7 @@ private fun AnimatedVisibilityScope.AppsOverlay(
                         }
                     }
                 } else {
-                    AppsPage(null, grid, gridState, images, requesters, onLaunch, onMenu) { index ->
+                    AppsPage(null, grid, gridState, images, requesters, onLaunch, onMenu, { onFocused(it, Place.Grid) }) { index ->
                         Modifier
                             .closeOnUp(index, onCloseGrid)
                             .then(if (index == secretIndex) Modifier.opensOn(Key.DirectionLeft, onOpenHidden) else Modifier)
@@ -655,6 +701,7 @@ private fun AppsPage(
     requesters: MutableMap<String, FocusRequester>,
     onLaunch: (Tile) -> Unit,
     onMenu: (Tile) -> Unit,
+    onFocused: (Tile) -> Unit,
     tileModifier: (index: Int) -> Modifier,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -682,7 +729,7 @@ private fun AppsPage(
                         requester = requesters.requesterFor(tile.packageName),
                         onClick = { onLaunch(tile) },
                         onLongPress = { onMenu(tile) },
-                        modifier = tileModifier(index),
+                        modifier = tileModifier(index).onFocusChanged { if (it.hasFocus) onFocused(tile) },
                     )
                 }
             }
