@@ -1,6 +1,9 @@
 package mon.launcher
 
 import android.util.LruCache
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -48,14 +51,34 @@ class TileImages(
         override fun sizeOf(key: String, value: TileArt) = value.image.asAndroidBitmap().allocationByteCount / 1024
     }
 
+    /** Tiles with no picture at all, so they aren't loaded again each time they come on screen. */
+    private val noArt = HashSet<String>()
+
+    /** Goes up when pictures are dropped because an app changed. Tiles load again when it does. */
+    var changes by mutableIntStateOf(0)
+        private set
+
     var pack: String? = null
         set(value) {
-            if (value != field) cache.evictAll()
+            if (value != field) {
+                cache.evictAll()
+                noArt.clear()
+            }
             field = value
         }
 
     /** Lets tiles draw on their first frame. */
     fun peek(tile: Tile): TileArt? = cache.get(key(tile))
+
+    /** True if loading [tile]'s picture found none. */
+    fun hasNoArt(tile: Tile): Boolean = key(tile) in noArt
+
+    /** After an app is installed, updated or removed: its banner or icon may have changed. */
+    fun forget(packageName: String) {
+        cache.snapshot().keys.filter { packageOf(it) == packageName }.forEach { cache.remove(it) }
+        noArt.removeAll { packageOf(it) == packageName }
+        changes++
+    }
 
     /**
      * Drops every cached picture except [tiles]' (the dock, which shows first on return).
@@ -79,6 +102,7 @@ class TileImages(
     suspend fun get(tile: Tile): TileArt? {
         val key = key(tile)
         cache.get(key)?.let { return it }
+        if (key in noArt) return null
         inFlight[key]?.let { return it.await() }
         // Runs in the activity's scope, so a tile that leaves the screen doesn't cancel a load
         // another caller is waiting for.
@@ -102,11 +126,13 @@ class TileImages(
                     banner() ?: onCard(apps.iconArtwork(tile.packageName, sizes.onCard))
                 }
             }.onFailure { logProblem("Couldn't load tile picture for ${tile.packageName}", it) }.getOrNull()
-        } ?: return null
+        } ?: return null.also { noArt += key }
         return art.also { it.image.prepareToDraw(); cache.put(key, it) }
     }
 
     private fun key(tile: Tile) = "$pack|${tile.packageName}|${tile.logo}"
+
+    private fun packageOf(key: String) = key.split('|').getOrNull(1)
 
     private companion object {
         /** About 16 MB. At tile size a banner is about 240 KB, so this holds 60+ apps. */

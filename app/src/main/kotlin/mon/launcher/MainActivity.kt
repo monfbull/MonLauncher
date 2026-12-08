@@ -66,7 +66,11 @@ class MainActivity : ComponentActivity() {
     private var recovering = false
 
     private val packageReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = refreshApps()
+        override fun onReceive(context: Context, intent: Intent) {
+            // An update can bring a new banner or icon.
+            if (!recovering) intent.data?.schemeSpecificPart?.let(images::forget)
+            refreshApps()
+        }
     }
 
     /** Android's count of package changes as of the last app list read. See [packagesChangedSinceRead]. */

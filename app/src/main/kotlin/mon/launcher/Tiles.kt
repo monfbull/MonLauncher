@@ -38,6 +38,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
@@ -67,15 +68,33 @@ fun AppTile(
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val image by produceState(images.peek(tile), tile) { value = images.get(tile) }
+    // Null while loading. Loads again when the app changes (an update can bring a new banner).
+    val shown by produceState(
+        images.peek(tile)?.let(::Shown) ?: Shown(null).takeIf { images.hasNoArt(tile) },
+        tile,
+        images.changes,
+    ) { value = Shown(images.get(tile)) }
     FocusableTile(size, requester, onClick, onLongPress, modifier, opensApp = true) {
-        TileContent(tile, image, size)
+        shown?.let { TileContent(tile, it.art, size) }
     }
 }
 
+/** A finished load. [art] is null if the app has no picture. */
+private class Shown(val art: TileArt?)
+
 @Composable
 private fun TileContent(tile: Tile, art: TileArt?, size: DpSize) {
-    art ?: return
+    if (art == null) {
+        // No banner or icon: the app's name, so the tile isn't blank.
+        BasicText(
+            tile.label,
+            Modifier.padding(horizontal = 10.dp),
+            style = TextStyle(color = Color.White, fontFamily = Inter, fontWeight = FontWeight.Medium, fontSize = 15.sp, textAlign = TextAlign.Center),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
     if (art.fill) {
         Image(art.image, tile.label, Modifier.fillMaxSize().clip(tileShape), contentScale = ContentScale.Crop)
         return
