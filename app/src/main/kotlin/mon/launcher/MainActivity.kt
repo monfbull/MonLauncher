@@ -411,8 +411,7 @@ class MainActivity : ComponentActivity() {
             val version = candidates.firstOrNull()?.second
             if (version == wallpaper?.version || (version != null && version == wallpaperLoading)) return@launch
             wallpaperLoad?.cancel()
-            // The old video's glass frames stop being made now, not once the new wallpaper is loaded:
-            // a new video's first frame can't be read until they stop.
+            // Stopped now: a new video's first frame can't be read while the old one's glass frames are made.
             trackJob?.cancel()
             wallpaperLoading = version
             wallpaperLoad = launch {

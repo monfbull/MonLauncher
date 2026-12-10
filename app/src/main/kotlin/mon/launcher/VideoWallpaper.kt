@@ -84,11 +84,7 @@ fun totalMemory(context: Context): Long {
     return info.totalMem
 }
 
-/**
- * True on a TV with less memory than the 2 GB onn, the smallest TV video wallpapers have been tried on
- * (it reports 1.97 GB). A playing video keeps a decoder and its frames in memory the whole time Home is
- * showing, which such a TV may not have to spare. Only a warning is shown: the video is still allowed.
- */
+/** True on a TV with under 2 GB of memory, where a playing video may make it slow. Only a warning is shown. */
 fun lowMemoryForVideo(context: Context): Boolean =
     context.getSystemService(ActivityManager::class.java).isLowRamDevice || totalMemory(context) < 1_800_000_000L
 
@@ -102,19 +98,13 @@ fun isVideoFile(file: File) = file.extension.lowercase() in VIDEO_EXTENSIONS
 /** Longest clip accepted. A little over a minute, so a clip trimmed to "1:00" on a phone isn't refused. */
 private const val MAX_VIDEO_MS = 61_000L
 
-/**
- * Video wallpapers are 4K at most, and 60 fps at most. Whether this TV can play a clip at its size and
- * speed is then up to its decoder, which [checkVideo] asks: the onn refuses H.264 at 4K and 60 fps.
- * The video plays on a layer of its own under the launcher, so on a 4K screen a 4K clip shows at full sharpness. It needs about four times the decoder
- * memory of 1080p.
- */
+/** Largest clip accepted. Whether this TV can play it is up to its decoder, see [checkVideo]. */
 private const val MAX_SHORT_SIDE = 2160
 private const val MAX_FPS = 60
 
 /**
- * Throws [IllegalArgumentException] with a message for the phone page if the TV can't use [file] as a
- * video wallpaper: no video track, too long, above 4K or 60 fps, or no decoder on this TV for its format.
- * Nothing is converted on the TV: that took minutes, and the phone or computer that sends the clip does it better.
+ * Throws [IllegalArgumentException], with a message for the phone page, if the TV can't use [file] as a
+ * video wallpaper. Nothing is converted on the TV.
  */
 fun checkVideo(file: File) {
     val extractor = MediaExtractor()
@@ -125,8 +115,7 @@ fun checkVideo(file: File) {
             .firstOrNull { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
             ?: throw IllegalArgumentException("That file has no video in it")
         val format = extractor.getTrackFormat(track)
-        // Some files don't say how long they are or how fast they play (webm and mkv often don't).
-        // Then the length is asked for another way, and the speed is measured from the first frames.
+        // Some files state neither (webm and mkv often don't): they're read another way or measured.
         val durationMs = (if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0L)
             .takeIf { it > 0 } ?: videoDurationMs(file)
         if (durationMs > MAX_VIDEO_MS) {
@@ -148,8 +137,7 @@ fun checkVideo(file: File) {
         }
         // So the decoder check below counts the speed too.
         if (stated == null && fps != null) format.setInteger(MediaFormat.KEY_FRAME_RATE, minOf(fps, MAX_FPS))
-        // Declared limits are checked strictly. On the onn, H.264 at 4K and 60 fps (level 5.2) is over them,
-        // and its decoder really does refuse to start for such a clip, both for playback and for reading frames.
+        // Declared limits are checked strictly: a decoder refuses to start for a clip over them.
         if (MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format) == null) {
             val what = "${codecName(mime)} at ${width}x$height" + (fps?.let { " and $it fps" } ?: "")
             throw IllegalArgumentException(
@@ -174,8 +162,7 @@ private fun measuredFps(extractor: MediaExtractor, track: Int): Int? = runCatchi
     extractor.unselectTrack(track)
     val span = if (times.size < 10) 0L else times.max() - times.min()
     val measured = if (span > 0) ((times.size - 1) * 1_000_000.0 / span).roundToInt() else return@runCatching null
-    // A measured speed can be one off. The usual speeds are taken as meant, so a 30 fps clip measured
-    // as 31 isn't checked against the decoder as something faster than it is.
+    // A measurement can be one off, so it's rounded to the usual speed next to it.
     listOf(24, 25, 30, 48, 50, 60).firstOrNull { kotlin.math.abs(it - measured) <= 1 } ?: measured
 }.getOrNull()
 
@@ -188,12 +175,9 @@ private fun codecName(mime: String) = when (mime) {
     else -> mime.removePrefix("video/")
 }
 
-/**
- * Video length in milliseconds, or 0 if the file doesn't say. Some clips that play fine carry no length
- * (seen with a 4K stock clip), so it's only used to show progress.
- */
+/** Video length in milliseconds, or 0 if the file doesn't say. */
 fun videoDurationMs(file: File): Long {
-    // Doesn't wait for a turn: nothing is decoded, and a wallpaper must load while glass frames are being made.
+    // No turn needed: nothing is decoded.
     val fromFile = withRetriever(file, decodes = false) {
         it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.takeIf { ms -> ms > 0 }
     }
@@ -212,10 +196,7 @@ fun videoDurationMs(file: File): Long {
     }
 }
 
-/**
- * A frame of [file] at [timeUs], scaled and center-cropped to exactly [width]x[height], the same way the
- * playing video is cropped to the screen. Null if it can't be read.
- */
+/** A frame of [file] at [timeUs], scaled and center-cropped to [width]x[height]. Null if it can't be read. */
 fun videoFrame(file: File, timeUs: Long, width: Int, height: Int, exact: Boolean = false): Bitmap? =
     withRetriever(file) { coverFrame(it, timeUs, width, height, exact) }
 
@@ -235,10 +216,7 @@ private fun <T> withRetriever(file: File, decodes: Boolean = true, block: (Media
     }
 }
 
-/**
- * [exact]: the frame at [timeUs] (slow: decodes from the previous keyframe). Otherwise the nearest
- * keyframe at or before it (fast).
- */
+/** [exact]: the frame at [timeUs] (slow). Otherwise the keyframe at or before it (fast). */
 private fun coverFrame(retriever: MediaMetadataRetriever, timeUs: Long, width: Int, height: Int, exact: Boolean): Bitmap? {
     var videoW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
     var videoH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
@@ -262,15 +240,12 @@ private fun coverFrame(retriever: MediaMetadataRetriever, timeUs: Long, width: I
     return result
 }
 
-/**
- * Held while something decodes a video in the background. The onn runs only so many video decoders at
- * once: with a wallpaper playing and glass frames being made, a third one for checking an upload may not start.
- */
+/** Held while something decodes a video in the background: a TV runs only a few video decoders at once. */
 internal val videoDecoderTurn = ReentrantLock()
 
 /**
- * Takes the TV's video decoder from the playing wallpaper for a moment. A 4K wallpaper can use up all the
- * decoding the onn has, so reading a frame of another 4K clip, or making its glass frames, fails while it plays.
+ * Takes the video decoder from the playing wallpaper for a moment. A 4K wallpaper can use all the decoding
+ * a TV has, so reading another clip fails while it plays.
  */
 internal object PlayingVideo {
     private val players = CopyOnWriteArrayList<(Boolean) -> Unit>()
@@ -299,8 +274,7 @@ internal object PlayingVideo {
 
 /**
  * A small blurred copy of every frame of a video, for the dock glass, with each frame's time. Made once per
- * video, at upload or the first time it's shown, by decoding the video from start to end. Kept as JPEGs, one
- * after another in [frames], and read one at a time as the video plays, so only a few are in memory.
+ * video and kept as JPEGs in [frames], which are read one at a time as the video plays.
  */
 class BlurTrack private constructor(
     val frames: File,
@@ -333,7 +307,7 @@ class BlurTrack private constructor(
         /** Each frame is stretched to the screen, which blurs it further. */
         const val WIDTH = 320
         const val HEIGHT = 180
-        /** 6: read with the player's file reader. 5: shrunk and blurred on the graphics chip. 3: all frames in one file. 2: every frame, 320x180, box blur radius 1 twice. Change when the frames are made differently. */
+        /** Change when the frames are made differently, so old tracks are made again. */
         private const val FORMAT = 6
 
         private fun dirFor(root: File, file: File): Pair<File, String> {
@@ -367,10 +341,8 @@ class BlurTrack private constructor(
         }.getOrNull()
 
         /**
-         * Returns the track for [file], making it first if needed. Null if it can't be made.
-         * [isActive] is checked between frames, so a superseded job stops early. [onProgress] gets 0..1.
-         * [background]: made behind the home screen and the playing video, so it gives way to them.
-         * Blocks: not for the main thread.
+         * Returns the track for [file], making it first if needed. Null if it can't be made or [isActive]
+         * turns false. [background] lowers the thread's priority. Blocks.
          */
         fun load(
             context: Context,
@@ -389,8 +361,7 @@ class BlurTrack private constructor(
             val priority = Process.getThreadPriority(thread)
             if (background) Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             try {
-                // The folder is only touched during this job's turn. A job that was stopped must not clear
-                // the folder a newer job for the same video has started to fill.
+                // The folder is only touched during this job's turn, so a stopped job can't clear a newer one's.
                 videoDecoderTurn.withLock {
                     // Another job may have made it while this one waited.
                     open(dir, stamp)?.let { return it }
@@ -422,11 +393,7 @@ class BlurTrack private constructor(
             }
         }
 
-        /**
-         * Removes the glass frames of videos that are no longer in the library, which is the folder [file]
-         * is in. Every video still there keeps its frames, so the wallpaper in use never loses them.
-         * Only during a turn ([videoDecoderTurn]): a folder being filled has no stamp yet.
-         */
+        /** Removes the frames of videos no longer in the library. Call during a turn. */
         private fun prune(root: File, made: File, file: File) {
             val wanted = file.parentFile?.listFiles().orEmpty().filter { isVideoFile(it) }
                 .mapTo(HashSet()) { "${wallpaperVersion(it)}#$FORMAT" }
@@ -437,12 +404,8 @@ class BlurTrack private constructor(
         }
 
         /**
-         * Decodes every frame of [file] in order and writes each to [dir] as a blurred [WIDTH]x[HEIGHT] picture,
-         * cropped like the screen. False if stopped, or the video has no frames.
-         *
-         * The graphics chip shrinks and blurs the frames ([GlShrinker]). If that doesn't work on a TV, the
-         * frames are copied out of the decoder and shrunk here ([FrameShrinker]), which on the onn took
-         * about 100 ms a frame: reading a decoder's frame from the app is slow there.
+         * Decodes every frame of [file] and writes each to [dir] as a blurred [WIDTH]x[HEIGHT] picture.
+         * False if stopped, or the video has no frames. Uses [GlShrinker], or [FrameShrinker] where that fails.
          */
         private fun make(context: Context, file: File, dir: File, durationMs: Long, isActive: () -> Boolean, onProgress: (Float) -> Unit): Boolean {
             val viaGpu = try {
@@ -470,9 +433,7 @@ class BlurTrack private constructor(
             onProgress: (Float) -> Unit,
             gpu: Boolean,
         ): Boolean {
-            // The player's own file reader, so the glass frames cover exactly what the player plays. Android's
-            // reader stopped a few seconds into some clips (4K stock clips that don't say how long they are),
-            // and the glass froze there while the video played on.
+            // The player's own file reader, so the glass frames cover exactly what the player plays.
             val extractor = MediaExtractorCompat(context.applicationContext)
             var codec: MediaCodec? = null
             var gl: GlShrinker? = null
@@ -511,7 +472,7 @@ class BlurTrack private constructor(
                 var inputDone = false
                 var fed = 0L
                 val fileBytes = file.length().coerceAtLeast(1)
-                // Where the time goes, for the log.
+                // For the log.
                 var waitNs = 0L
                 var frameNs = 0L
                 var saveNs = 0L
@@ -603,10 +564,8 @@ class BlurTrack private constructor(
 
 /**
  * Shrinks and blurs a decoder's frames on the graphics chip. The decoder draws each frame to [surface];
- * [shrink] then gives it back as [width]x[height] RGBA, cropped to fill like the screen and blurred like
- * two box blurs of radius 1. The frame never reaches the app at full size.
- *
- * Everything but the constructor's caller thread is its own: made, used and closed on one thread.
+ * [shrink] gives it back as [width]x[height] RGBA, cropped to fill and blurred. Made, used and closed on
+ * one thread.
  */
 private class GlShrinker(private val width: Int, private val height: Int, shownWidth: Int, shownHeight: Int) {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -764,10 +723,7 @@ private class GlShrinker(private val width: Int, private val height: Int, shownW
     }
 
     private companion object {
-        /**
-         * The first row drawn is the top of the picture: glReadPixels gives rows from the bottom up, and a
-         * bitmap wants them from the top down.
-         */
+        /** Rows are drawn top first: glReadPixels reads bottom-up and a bitmap wants top-down. */
         const val SHRINK_VERTEX = """
             attribute vec2 corner;
             uniform mat4 place;
@@ -785,7 +741,7 @@ private class GlShrinker(private val width: Int, private val height: Int, shownW
             }
         """
 
-        /** Sixteen samples spread evenly over the small pixel. Each is already the average of up to four video pixels. */
+        /** Sixteen samples spread evenly over the small pixel. */
         const val SHRINK_FRAGMENT = """
             #extension GL_OES_EGL_image_external : require
             precision highp float;
@@ -834,12 +790,8 @@ private class GlShrinker(private val width: Int, private val height: Int, shownW
 }
 
 /**
- * Shrinks a decoder's YUV frames to [BlurTrack.WIDTH]x[BlurTrack.HEIGHT] RGB, cropped to fill like the screen
- * and turned upright by [rotation]. Each output pixel averages four samples, so fine detail doesn't flicker
- * from frame to frame.
- *
- * Only used where [GlShrinker] doesn't work. The frame is copied out of the decoder in three pieces, and
- * where each sample sits in them is worked out once, for the first frame.
+ * Shrinks a decoder's YUV frames to [BlurTrack.WIDTH]x[BlurTrack.HEIGHT] RGB, cropped to fill and turned
+ * upright by [rotation]. Only used where [GlShrinker] doesn't work.
  */
 private class FrameShrinker(private val rotation: Int) {
     private var yBytes = ByteArray(0)
@@ -951,10 +903,7 @@ class VideoWallpaper(val file: File, val durationMs: Long) {
     var track by mutableStateOf<BlurTrack?>(null)
 }
 
-/**
- * The dock glass for a playing video: the blurred copy of the video frame on screen. Read only while drawing,
- * so a new frame redraws the glass without recomposing anything.
- */
+/** The dock glass for a playing video. Read only while drawing, so a new frame redraws without recomposing. */
 @Stable
 class LiveGlass {
     var frame by mutableStateOf<ImageBitmap?>(null)
@@ -963,10 +912,7 @@ class LiveGlass {
 /** Set while a video wallpaper's glass is live. [dockGlass] uses it in place of the still blur. */
 val LocalLiveGlass = compositionLocalOf<LiveGlass?> { null }
 
-/**
- * Which video frame is on screen when. The player reports each frame just before it's shown, with the time it
- * will be shown, so the glass can show the matching blurred frame on the same screen refresh.
- */
+/** Which video frame is on screen when, as the player reports it just before showing each frame. */
 class VideoClock {
     private val lock = Any()
     /** Pairs of (display time in System.nanoTime, frame time in µs), oldest first. */
@@ -987,15 +933,12 @@ class VideoClock {
     fun clear() = synchronized(lock) { frames.clear() }
 }
 
-/**
- * About how long after a composition frame starts it reaches the screen (two refreshes at 60 Hz). The glass
- * picks the video frame that will be showing then.
- */
+/** About how long a composition frame takes to reach the screen. The glass picks the video frame showing then. */
 private const val GLASS_LEAD_NS = 33_000_000L
 
 /**
- * Reused pictures for the glass, filled from the track's JPEGs on a background thread. Two are never
- * overwritten: the one on screen and the one before it, which the render thread may still be drawing.
+ * Reused pictures for the glass, filled from the track's JPEGs on a background thread. The one on screen
+ * and the one before it are never overwritten: the render thread may still be drawing them.
  */
 private class GlassFrames(private val track: BlurTrack) {
     private val slots = Array(5) { Bitmap.createBitmap(BlurTrack.WIDTH, BlurTrack.HEIGHT, Bitmap.Config.ARGB_8888) }
@@ -1062,9 +1005,7 @@ private class GlassFrames(private val track: BlurTrack) {
 
 /**
  * The glass for a video wallpaper with a [track]. While [running], it follows the video frame on screen.
- * While the video isn't [showing], the still poster is on screen, and the glass shows the poster's frame:
- * so coming back from an app, the glass never holds the frame the video was on when it stopped. A video
- * that's showing but paused keeps the glass it has.
+ * While the video isn't [showing], it shows the poster's frame. A paused video keeps the glass it has.
  */
 @Composable
 fun rememberLiveGlass(track: BlurTrack?, clock: VideoClock, running: Boolean, showing: Boolean): LiveGlass? {
@@ -1074,8 +1015,7 @@ fun rememberLiveGlass(track: BlurTrack?, clock: VideoClock, running: Boolean, sh
     DisposableEffect(frames) { onDispose { frames.close() } }
     LaunchedEffect(track, running, showing) {
         if (!showing) {
-            // The poster is the video's first frame. Loading it also loads the next two, so the glass
-            // starts together with the video. Until it's loaded, the still glass (the blurred poster) draws.
+            // The poster is the video's first frame. Until it's loaded, the still glass draws.
             while (true) {
                 val image = frames.take(0)
                 glass.frame = image
@@ -1088,21 +1028,18 @@ fun rememberLiveGlass(track: BlurTrack?, clock: VideoClock, running: Boolean, sh
             val now = withFrameNanos { it }
             val time = clock.shownAt(now + GLASS_LEAD_NS) ?: continue
             val image = frames.take(track.indexAt(time)) ?: continue
-            // Only a new frame redraws the glass: about 30 times a second, not every screen refresh.
+            // Only a new video frame redraws the glass.
             if (glass.frame !== image) glass.frame = image
         }
     }
-    // Not checked for frames here: that would recompose the home screen each time a frame arrives.
-    // The glass draws the still blur until it has one.
+    // Frames aren't read here: that would recompose the home screen for each one.
     return glass
 }
 
 /**
- * Plays [video] full-screen, muted and looping, center-cropped like a still wallpaper, behind everything
- * else. The player exists only while the launcher is visible: it's released when an app is in front, so
- * the app gets the TV's video decoder and its memory, and starts from the beginning on the way back.
- * [playing] pauses it without releasing it. [onRendering] says whether a frame of the video is on screen,
- * so the still poster can be shown until then.
+ * Plays [video] full-screen, muted and looping, center-cropped, behind everything else. The player exists
+ * only while the launcher is visible. [playing] pauses it without releasing it. [onRendering] says whether
+ * a frame of the video is on screen, so the still poster can show until then.
  */
 @Composable
 fun VideoWallpaperLayer(video: VideoWallpaper, clock: VideoClock, playing: Boolean, onRendering: (Boolean) -> Unit) {
@@ -1111,8 +1048,7 @@ fun VideoWallpaperLayer(video: VideoWallpaper, clock: VideoClock, playing: Boole
     var size by remember { mutableStateOf(VideoSize.UNKNOWN) }
     val rendering by rememberUpdatedState(onRendering)
     val loop = remember(video.file) { VideoLoop(context, video.file, clock, onRendering = { rendering(it) }, onSize = { size = it }) }
-    // Straight from the lifecycle events, not through Compose state: Compose doesn't recompose while the
-    // launcher is off screen, so a state change would only release the player once Home came back.
+    // From the lifecycle events, not Compose state: Compose doesn't recompose while the launcher is off screen.
     DisposableEffect(loop, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -1157,10 +1093,8 @@ private class VideoLoop(
     private var inFront = false
     private var playing = false
     /**
-     * Errors in a row, back to 0 once a frame shows. An error can pass: no decoder was free because glass
-     * frames were being made, or another app took the decoder. So the player is started again a few
-     * times, each wait longer than the last, and once more on each return to Home. After
-     * [MAX_FAILURES] it's left alone until then, so a file the TV can't play isn't tried over and over.
+     * Errors in a row, back to 0 once a frame shows. An error can pass (no free decoder), so the player is
+     * started again a few times, then once per return to Home.
      */
     private var failures = 0
     private val main = Handler(Looper.getMainLooper())
@@ -1187,7 +1121,7 @@ private class VideoLoop(
         failures++
         stop()
         main.removeCallbacks(retry)
-        // 5, 15 and 45 seconds: a little longer in all than glass frames take to make.
+        // 5, 15 and 45 seconds.
         if (failures < MAX_FAILURES) main.postDelayed(retry, RETRY_MS * Math.pow(3.0, failures - 1.0).toLong())
     }
 
@@ -1217,8 +1151,7 @@ private class VideoLoop(
     private fun start(): ExoPlayer? = try {
         val exo = ExoPlayer.Builder(appContext)
             .setLoadControl(
-                // A local file needs only a little read-ahead. The defaults keep up to about 50 s,
-                // which is tens of MB in the launcher's own memory.
+                // A local file needs little read-ahead. The defaults keep tens of MB.
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(1_000, 3_000, 250, 500)
                     .setTargetBufferBytes(8 * 1024 * 1024)
@@ -1233,8 +1166,7 @@ private class VideoLoop(
         exo.volume = 0f
         exo.repeatMode = Player.REPEAT_MODE_ONE
         exo.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
-        // Never ask the TV to change its refresh rate for a wallpaper: with "match frame rate" on, some
-        // TVs would blank the screen while the HDMI mode switches.
+        // Never change the TV's refresh rate for a wallpaper: the screen can blank while it switches.
         exo.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
         exo.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {

@@ -45,9 +45,8 @@ android {
             // Debug builds still work. Release builds fail (see the end of this file).
             signingConfig = signingConfigs.findByName("release")
         }
-        // For trying a change on the TV: builds in seconds, because nothing is shrunk or optimized, and
-        // installs over a release because it has the same key. Runs slower than a release, so not for
-        // judging smoothness, and never for builds that get distributed.
+        // For trying a change on a TV: builds in seconds and installs over a release. Runs slower than a
+        // release, and is never for distribution.
         create("fast") {
             initWith(getByName("debug"))
             isDebuggable = false

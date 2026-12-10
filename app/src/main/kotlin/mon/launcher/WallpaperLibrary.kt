@@ -90,13 +90,12 @@ class WallpaperLibrary(private val context: Context) {
         return file.inputStream().use { save(file.name, it, isActive = isActive, onStep = onStep) }
     }
 
-    /** [Glass]: a video's glass frames are being made. [Picture]: what the TV shows of the file is, see [prepare]. */
+    /** [Glass]: a video's glass frames are being made. [Picture]: see [prepare]. */
     enum class Step { Glass, Picture }
 
     /**
-     * Makes what the TV shows of [file] now, so it's there the moment the file is reported as arrived:
-     * its thumbnail, and with [asWallpaper] the wallpaper pictures. For a large photo each takes a second
-     * or more. Nothing is lost if this fails: they're made again when first shown. Blocks.
+     * Makes what the TV shows of [file] ahead of time: its thumbnail and, with [asWallpaper], the wallpaper
+     * pictures. If it fails, they're made when first shown. Blocks.
      */
     fun prepare(file: File, asWallpaper: Boolean) {
         runCatching {
@@ -117,9 +116,8 @@ class WallpaperLibrary(private val context: Context) {
     }
 
     /**
-     * Throws and keeps nothing if [data] is too large, isn't a readable image or a video this TV can play,
-     * ends before [expectedBytes] (an upload that was cut off), or [isActive] turns false (it was cancelled).
-     * [onStep]: what's being done to a video after it's saved, and how far along (0..1).
+     * Throws and keeps nothing if [data] is too large, can't be read or played by this TV, ends before
+     * [expectedBytes], or [isActive] turns false. [onStep]: what's being done to a video, and how far (0..1).
      */
     fun save(
         name: String,
@@ -149,8 +147,7 @@ class WallpaperLibrary(private val context: Context) {
             if (video) videoDecoderTurn.withLock { checkVideo(target) }
             else if (!isImage(target)) throw IllegalArgumentException("Not an image the TV can read")
             if (!video) return target
-            // The glass frames are made now, so the glass follows the video from the first time it plays.
-            // If this fails, they're made again when the video is shown.
+            // Made now, so the glass follows the video from its first play. If it fails, it's made when shown.
             BlurTrack.load(context, blurTrackRoot(context), target, videoDurationMs(target), isActive) { onStep(Step.Glass, it) }
             if (!isActive()) throw IllegalArgumentException(CANCELLED)
             return target
@@ -219,8 +216,7 @@ class WallpaperLibrary(private val context: Context) {
         return withContext(THUMBNAIL_DECODER) {
             val cached = thumbFile(file)
             val bitmap = (if (cached.exists()) BitmapFactory.decodeFile(cached.path) else null)
-                // A video's frame may wait a minute for glass frames to finish. On a thread of its own,
-                // so photos' thumbnails don't wait behind it.
+                // On a thread of its own: a video's frame can wait a minute, and photos shouldn't wait behind it.
                 ?: (if (isVideoFile(file)) withContext(VIDEO_THUMBNAIL_DECODER) { decodeSmall(file) } else decodeSmall(file))?.also { small -> runCatching { writeThumb(cached, small) } }
             bitmap?.drawOnly()?.asImageBitmap()?.also { it.prepareToDraw(); thumbs.put(key, it) }
         }

@@ -72,10 +72,7 @@ class UploadServer(
         onProgress(progress)
     }
 
-    /**
-     * For the page, which asks about once a second after it has sent the last byte: only the TV knows
-     * when the whole file is in (then the page may be closed) and how far the video's glass frames are.
-     */
+    /** For the page: whether the TV has the whole file, and how far a video's glass frames are. */
     private fun statusJson(): String {
         val now = latest
         val stage = when {
@@ -114,8 +111,7 @@ class UploadServer(
                     report(UploadProgress(name, length, length, step, done))
                 }
             }
-            // Before the phone is told it's done: otherwise the TV shows an empty tile and the old wallpaper
-            // for a few seconds after the page says so.
+            // Before the phone is told it's done, so the tile and the wallpaper are ready when it says so.
             report(UploadProgress(name, length, length, WallpaperLibrary.Step.Picture, 1f))
             if (!cancelled) library.prepare(file, asWallpaper = apply)
             LanServer.Response.text(200, file.name).let {
