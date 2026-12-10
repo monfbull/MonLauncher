@@ -197,7 +197,7 @@ fun HomeScreen(
     // itself, so the wallpaper is back on the very frame the grid starts to close.
     var gridSettled by remember { mutableStateOf(false) }
     val wallpaperCovered = gridSettled && overlay != Overlay.None && wallpaper != null
-    val video = wallpaper?.video?.takeIf { settings.videoWallpapers }
+    val video = wallpaper?.video
     // True once a frame of the video is on screen. Until then the still poster shows.
     var videoRendering by remember(video) { mutableStateOf(false) }
     val videoClock = remember { VideoClock() }
@@ -353,7 +353,9 @@ fun HomeScreen(
 
     // The video plays only on the bare home screen. Anything opened on top pauses it on its current frame.
     val videoPlaying = overlay == Overlay.None && !showSettings && !showWallpapers && menu == null && !showWelcome && !idle
-    val liveGlass = rememberLiveGlass(video?.track, videoClock, running = video != null && videoPlaying && videoRendering)
+    val liveGlass = rememberLiveGlass(
+        video?.track, videoClock, running = video != null && videoPlaying && videoRendering, showing = videoRendering,
+    )
 
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides remember(scrollMargin) { MinimalScroll(scrollMargin) },
@@ -362,8 +364,8 @@ fun HomeScreen(
     ) {
         // No background here: WallpaperLayer fills black only where the wallpaper doesn't cover.
         Box(Modifier.fillMaxSize().onSizeChanged { screen = it }) {
-            // Released while the wallpaper screen is open: it covers the screen, and an upload may be converted
-            // there, which needs the memory.
+            // Released while the wallpaper screen is open: it covers the screen, and an upload's glass frames
+            // are made there, which needs a video decoder.
             if (video != null && !showWallpapers) {
                 key(video) { VideoWallpaperLayer(video, videoClock, videoPlaying) { videoRendering = it } }
             }

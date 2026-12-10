@@ -45,6 +45,14 @@ android {
             // Debug builds still work. Release builds fail (see the end of this file).
             signingConfig = signingConfigs.findByName("release")
         }
+        // For trying a change on the TV: builds in seconds, because nothing is shrunk or optimized, and
+        // installs over a release because it has the same key. Runs slower than a release, so not for
+        // judging smoothness, and never for builds that get distributed.
+        create("fast") {
+            initWith(getByName("debug"))
+            isDebuggable = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -77,9 +85,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("com.google.zxing:core:3.5.3") // QR codes
     implementation("androidx.media3:media3-exoplayer:1.6.1") // video wallpapers
-    // Converts videos above 1080p to 1080p at upload, on the TV.
-    implementation("androidx.media3:media3-transformer:1.6.1")
-    implementation("androidx.media3:media3-effect:1.6.1")
 }
 
 // Saves R8's mapping to release-mappings/<version>/ (gitignored).

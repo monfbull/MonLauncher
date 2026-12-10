@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import mon.launcher.core.PixelSize
 import java.io.File
 import java.io.InputStream
+import kotlin.concurrent.withLock
 
 /** The permission that lets the launcher read images in Download. It was renamed in Android 13. */
 val photoPermission: String =
@@ -80,7 +81,7 @@ class WallpaperLibrary(private val context: Context) {
      * Throws and keeps nothing if [data] is too large, isn't a readable image or a video this TV can play,
      * or ends before [expectedBytes] (an upload that was cut off).
      */
-    enum class Step { Converting, Glass }
+    enum class Step { Glass }
 
     /** [onStep]: what's being done to a video after it's saved, and how far along (0..1). */
     fun save(name: String, data: InputStream, expectedBytes: Long? = null, onStep: (Step, Float) -> Unit = { _, _ -> }): File {
@@ -101,37 +102,16 @@ class WallpaperLibrary(private val context: Context) {
                 }
                 if (expectedBytes != null && total != expectedBytes) throw IllegalArgumentException("The upload was cut off")
             }
-            if (video) checkVideo(target)
+            if (video) videoDecoderTurn.withLock { checkVideo(target) }
             else if (!isImage(target)) throw IllegalArgumentException("Not an image the TV can read")
             if (!video) return target
-            val result = if (needsConversion(target)) convert(target) { onStep(Step.Converting, it) } else target
             // The glass frames are made now, so the glass follows the video from the first time it plays.
             // If this fails, they're made again when the video is shown.
-            videoDurationMs(result)?.let { duration ->
-                BlurTrack.load(blurTrackRoot(context), result, duration) { onStep(Step.Glass, it) }
-            }
-            return result
+            BlurTrack.load(context, blurTrackRoot(context), target, videoDurationMs(target)) { onStep(Step.Glass, it) }
+            return target
         } catch (e: Exception) {
             target.delete()
             throw e
-        }
-    }
-
-    /** Replaces [original] with a 1080p copy. See [convertVideo]. */
-    private fun convert(original: File, onProgress: (Float) -> Unit): File {
-        val temp = File(context.cacheDir, "converting.mp4")
-        try {
-            temp.delete()
-            onProgress(0f)
-            convertVideo(context, original, temp, onProgress)
-            val result = uniqueName(original.nameWithoutExtension + ".mp4")
-            if (!temp.renameTo(result)) {
-                temp.copyTo(result, overwrite = true)
-            }
-            original.delete()
-            return result
-        } finally {
-            temp.delete()
         }
     }
 

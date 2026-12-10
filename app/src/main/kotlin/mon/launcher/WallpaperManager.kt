@@ -131,6 +131,9 @@ fun WallpaperManager(
                             Modifier.padding(top = 4.dp),
                             style = noteStyle,
                         )
+                        if (remember { lowMemoryForVideo(context) }) {
+                            BasicText(LOW_MEMORY_VIDEO_WARNING, Modifier.padding(top = 4.dp), style = noteStyle)
+                        }
                     }
                 }
                 item(key = UPLOAD_KEY) {
@@ -295,7 +298,6 @@ fun QrCode(text: String, modifier: Modifier = Modifier) {
 private fun UploadProgressPanel(progress: UploadProgress, onDismiss: () -> Unit) {
     val step = progress.step
     val title = when {
-        step == WallpaperLibrary.Step.Converting -> "Converting to 1080p"
         step == WallpaperLibrary.Step.Glass -> "Preparing the glass"
         progress.checking -> "Checking"
         else -> "Receiving"
@@ -312,8 +314,6 @@ private fun UploadProgressPanel(progress: UploadProgress, onDismiss: () -> Unit)
         }
         PanelNote(
             when {
-                step == WallpaperLibrary.Step.Converting ->
-                    "${(progress.done * 100).toInt()}%. Smaller videos play more smoothly and leave memory for your apps."
                 step == WallpaperLibrary.Step.Glass -> "${(progress.done * 100).toInt()}%. So the dock's glass can follow the video."
                 progress.checking -> "Making sure the TV can show it…"
                 else -> "${progress.received / 1_000_000} of ${progress.total / 1_000_000} MB"
@@ -341,6 +341,7 @@ private fun UploadPanel(
             // Shown here too: the phone page may be closed or asleep by the time the TV refuses the file.
             onRejected = { reason -> rejected = reason; progress = null },
             onProgress = { progress = it },
+            lowMemory = lowMemoryForVideo(context),
         )
     }
     var address by remember { mutableStateOf<String?>(null) }
