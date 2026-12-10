@@ -108,6 +108,7 @@ object DiagnosticsReport {
         appendLine("Device: ${deviceName()} (${Build.DEVICE})")
         appendLine("Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), build ${Build.FINGERPRINT}")
         appendLine("Screen: ${screen(context)}")
+        appendLine("Memory: ${"%.1f".format(totalMemory(context) / 1e9)} GB" + if (lowMemoryForVideo(context)) " (low for video wallpapers)" else "")
         appendLine("TV on for ${TimeUnit.MILLISECONDS.toMinutes(SystemClock.elapsedRealtime())} min (since it last restarted)")
         appendLine("Default home app: ${if (isDefaultHome(context)) "yes" else "no"}")
         val granted = mediaPermissions.filter { context.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }

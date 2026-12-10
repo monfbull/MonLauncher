@@ -94,13 +94,21 @@ object Wallpaper {
      */
     fun load(cacheRoot: File, file: File): Loaded? {
         if (!file.canRead()) return null
-        val video = if (isVideoFile(file)) VideoWallpaper(file, videoDurationMs(file) ?: return null) else null
+        val video = if (isVideoFile(file)) VideoWallpaper(file, videoDurationMs(file)) else null
         val version = wallpaperVersion(file)
         // The processing format is part of the key, so pictures cached before a change are made again.
         val stamp = "$version#$CACHE_FORMAT"
         val dir = File(cacheRoot, Integer.toHexString(stamp.hashCode()))
         readCache(dir, stamp, version, video)?.let { dir.setLastModified(System.currentTimeMillis()); return Loaded(it, null) }
-        val poster = if (video != null) videoFrame(file, 0, WIDTH, HEIGHT) ?: return null else null
+        val poster = if (video != null) {
+            // If no decoder is free because a wallpaper is playing, once more with it stopped.
+            val frame = videoFrame(file, 0, WIDTH, HEIGHT) ?: PlayingVideo.stoppedWhile { videoFrame(file, 0, WIDTH, HEIGHT) }
+            if (frame == null) {
+                logProblem("Couldn't read the first frame of ${file.name}")
+                return null
+            }
+            frame
+        } else null
         val fresh = decode(file, poster) ?: return null
         return Loaded(fresh.toImages(version, video)) {
             runCatching {
@@ -178,7 +186,7 @@ object Wallpaper {
         return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    private fun pass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizontal: Boolean) {
+    internal fun pass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizontal: Boolean) {
         val lines = if (horizontal) h else w
         val length = if (horizontal) w else h
         for (line in 0 until lines) {

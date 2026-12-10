@@ -444,7 +444,7 @@ class MainActivity : ComponentActivity() {
         trackJob = lifecycleScope.launch {
             val job = coroutineContext[Job]
             val track = withContext(Dispatchers.IO) {
-                runCatching { BlurTrack.load(blurTrackRoot(this@MainActivity), video.file, video.durationMs, { job?.isActive == true }) }
+                runCatching { BlurTrack.load(this@MainActivity, blurTrackRoot(this@MainActivity), video.file, video.durationMs, { job?.isActive == true }, background = true) }
                     .onFailure { logProblem("Couldn't load the glass frames for ${video.file.name}", it) }
                     .getOrNull()
             }

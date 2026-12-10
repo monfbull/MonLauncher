@@ -29,11 +29,16 @@ class UploadServer(
     private val onRejected: (reason: String) -> Unit = {},
     /** While a file arrives and is checked, for the TV's loading screen. */
     private val onProgress: (UploadProgress) -> Unit = {},
+    /** The page then warns about video wallpapers, see [lowMemoryForVideo]. */
+    private val lowMemory: Boolean = false,
 ) {
     private val server = LanServer { request ->
         when {
             request.method == "GET" && request.path == "/" ->
-                LanServer.Response(200, "text/html; charset=utf-8", PAGE.toByteArray())
+                LanServer.Response(
+                    200, "text/html; charset=utf-8",
+                    PAGE.replace(MEMORY_NOTE, if (lowMemory) " $LOW_MEMORY_VIDEO_WARNING" else "").toByteArray(),
+                )
             request.method == "GET" && request.path == "/backdrop.png" ->
                 backdrop()?.let { LanServer.Response(200, "image/png", it) } ?: LanServer.Response.text(404, "No wallpaper")
             request.method == "POST" && request.path == "/upload" -> upload(request)
@@ -103,6 +108,7 @@ class UploadServer(
     }
 
     companion object {
+        private const val MEMORY_NOTE = "<!--memory-->"
         private val PAGE = """
 <!doctype html>
 <html lang="en">
@@ -207,7 +213,7 @@ class UploadServer(
     </div>
 
     <button class="tile" id="pick" type="button">
-      <div class="label" id="label"><b>Choose a photo or video</b><span>Landscape looks best. Videos: up to 1 minute and 200 MB, no sound.</span></div>
+      <div class="label" id="label"><b>Choose a photo or video</b><span>Landscape looks best. Videos: up to 4K, 30 fps, 1 minute and 200 MB, no sound.<!--memory--></span></div>
     </button>
     <input id="file" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv,.m4v" hidden>
 
@@ -263,7 +269,7 @@ class UploadServer(
     x.open("POST", "upload");
     x.setRequestHeader("X-Filename", encodeURIComponent(f.name));
     x.setRequestHeader("X-Apply", apply ? "1" : "0");
-    x.upload.onload = function () { document.getElementById("what").textContent = "Checking on the TV… Videos are prepared for the TV, which can take a minute or two."; };
+    x.upload.onload = function () { document.getElementById("what").textContent = "Checking on the TV… Videos are prepared for the TV, which takes a little longer."; };
     x.upload.onprogress = function (e) {
       if (e.lengthComputable) document.getElementById("fill").style.width = (e.loaded / e.total * 100) + "%";
     };
@@ -275,7 +281,7 @@ class UploadServer(
         pick.appendChild(done);
         requestAnimationFrame(function () { done.classList.add("on"); });
         show('<div class="note">The upload page is now closed on the TV. You can close this tab.' +
-          (isVideo ? ' The TV shows the first frame, then starts the video. The dock glass follows the video after a minute or so.' : '') + '</div>');
+          (isVideo ? ' The TV shows the first frame, then starts the video.' : '') + '</div>');
       } else { failed(x.responseText || "The TV couldn't use that file."); }
     };
     x.onerror = function () { failed("Couldn't reach the TV. Is the upload screen still open on it?"); };
