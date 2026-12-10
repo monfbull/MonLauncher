@@ -133,9 +133,7 @@ fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean
         }
         reading?.let { reading ->
             // A bigger gap than above the date: it belongs to the block, but it's a separate thing.
-            // The row is a touch shorter than a line of this text. Text that doesn't fit is cut off at its
-            // edges by default, shadow included, which left the shadow as a box around the numbers. So
-            // these aren't cut off.
+            // The row is slightly shorter than this text. Clipping would cut the shadow to a box, so it's off.
             Row(Modifier.padding(top = 10.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
                 WeatherIcon(reading.sky, Modifier.size(24.dp))
                 BasicText(

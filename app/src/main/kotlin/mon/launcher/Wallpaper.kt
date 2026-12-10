@@ -127,7 +127,6 @@ object Wallpaper {
     }
 
     private class Processed(val sharp: Bitmap, val glassSmall: Bitmap, val heavySmall: Bitmap) {
-
         // The heavy blur stays a normal bitmap: the upload page compresses it, and it's tiny.
         fun toImages(version: String, video: VideoWallpaper?) = WallpaperImages(
             sharp = sharp.drawOnly(),
@@ -174,7 +173,6 @@ object Wallpaper {
             heavySmall = blurSmall(sharp, shrink = 24, radius = 4),
         )
     }
-
 
     internal fun boxBlur(src: Bitmap, radius: Int): Bitmap {
         val w = src.width

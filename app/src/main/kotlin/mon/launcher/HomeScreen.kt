@@ -356,8 +356,7 @@ fun HomeScreen(
     // The video plays only on the bare home screen. Anything opened on top pauses it on its current frame.
     val bare = overlay == Overlay.None && !showSettings && !showWallpapers && menu == null && !showWelcome
     val videoPlaying = bare && !idle
-    // Keys pressed in a dialog (settings, wallpapers, a menu) never reach the activity, which is where
-    // key presses are counted. So closing the last thing on top counts as one.
+    // Keys pressed in a dialog never reach the activity, so closing the last thing on top counts as one.
     LaunchedEffect(bare) { if (bare) onActive() }
     val liveGlass = rememberLiveGlass(
         video?.track, videoClock, running = video != null && videoPlaying && videoRendering, showing = videoRendering,
@@ -370,8 +369,7 @@ fun HomeScreen(
     ) {
         // No background here: WallpaperLayer fills black only where the wallpaper doesn't cover.
         Box(Modifier.fillMaxSize().onSizeChanged { screen = it }) {
-            // Released while the wallpaper screen is open: it covers the screen, and an upload's glass frames
-            // are made there, which needs a video decoder.
+            // Released while the wallpaper screen is open: an upload's glass frames need the decoder.
             if (video != null && !showWallpapers) {
                 key(video) { VideoWallpaperLayer(video, videoClock, videoPlaying) { videoRendering = it } }
             }
