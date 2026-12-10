@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
                         showWelcome = false
                     },
                     idle = idle,
+                    onActive = ::restartIdleTimer,
                 )
             }
         }
@@ -372,7 +373,7 @@ class MainActivity : ComponentActivity() {
     /** Resets dock, hidden apps, settings and caches. Wallpaper photos and videos are kept. */
     private fun resetLauncher() {
         listOf("home", "settings", WeatherService.PREFS, Updater.PREFS).forEach { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }
-        File(filesDir, "wallpaper").deleteRecursively()
+        wallpaperCacheRoot(this).deleteRecursively()
         blurTrackRoot(this).deleteRecursively()
         cacheDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
     }
@@ -410,12 +411,15 @@ class MainActivity : ComponentActivity() {
             val version = candidates.firstOrNull()?.second
             if (version == wallpaper?.version || (version != null && version == wallpaperLoading)) return@launch
             wallpaperLoad?.cancel()
+            // The old video's glass frames stop being made now, not once the new wallpaper is loaded:
+            // a new video's first frame can't be read until they stop.
+            trackJob?.cancel()
             wallpaperLoading = version
             wallpaperLoad = launch {
                 // The chosen one, else the next that works. A broken one is remembered and skipped.
                 for ((file, fileVersion) in candidates) {
                     val loaded = withContext(Dispatchers.Default) {
-                        runCatching { Wallpaper.load(File(filesDir, "wallpaper"), file) }
+                        runCatching { Wallpaper.load(wallpaperCacheRoot(this@MainActivity), file) }
                             .onFailure { e -> logProblem("Couldn't load wallpaper ${file.name}", e) }
                             .getOrNull()
                     }

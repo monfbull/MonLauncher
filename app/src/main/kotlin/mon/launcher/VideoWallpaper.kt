@@ -103,16 +103,17 @@ fun isVideoFile(file: File) = file.extension.lowercase() in VIDEO_EXTENSIONS
 private const val MAX_VIDEO_MS = 61_000L
 
 /**
- * Video wallpapers are 4K at most, and 30 fps at most. The video plays on a layer of its own under the
- * launcher, so on a 4K screen a 4K clip shows at full sharpness. It needs about four times the decoder
+ * Video wallpapers are 4K at most, and 60 fps at most. Whether this TV can play a clip at its size and
+ * speed is then up to its decoder, which [checkVideo] asks: the onn refuses H.264 at 4K and 60 fps.
+ * The video plays on a layer of its own under the launcher, so on a 4K screen a 4K clip shows at full sharpness. It needs about four times the decoder
  * memory of 1080p.
  */
 private const val MAX_SHORT_SIDE = 2160
-private const val MAX_FPS = 30
+private const val MAX_FPS = 60
 
 /**
  * Throws [IllegalArgumentException] with a message for the phone page if the TV can't use [file] as a
- * video wallpaper: no video track, too long, above 4K or 30 fps, or no decoder on this TV for its format.
+ * video wallpaper: no video track, too long, above 4K or 60 fps, or no decoder on this TV for its format.
  * Nothing is converted on the TV: that took minutes, and the phone or computer that sends the clip does it better.
  */
 fun checkVideo(file: File) {
@@ -120,26 +121,33 @@ fun checkVideo(file: File) {
     try {
         runCatching { extractor.setDataSource(file.path) }
             .onFailure { throw IllegalArgumentException("Not a video the TV can read") }
-        val format = (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }
-            .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+        val track = (0 until extractor.trackCount)
+            .firstOrNull { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
             ?: throw IllegalArgumentException("That file has no video in it")
-        val durationMs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0L
+        val format = extractor.getTrackFormat(track)
+        // Some files don't say how long they are or how fast they play (webm and mkv often don't).
+        // Then the length is asked for another way, and the speed is measured from the first frames.
+        val durationMs = (if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0L)
+            .takeIf { it > 0 } ?: videoDurationMs(file)
         if (durationMs > MAX_VIDEO_MS) {
             throw IllegalArgumentException("The video is ${durationMs / 1000} seconds long. Trim it to a minute or less.")
         }
         val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
         val width = format.getInteger(MediaFormat.KEY_WIDTH)
         val height = format.getInteger(MediaFormat.KEY_HEIGHT)
-        val fps = if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+        val stated = if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
             runCatching { format.getInteger(MediaFormat.KEY_FRAME_RATE) }
                 .recoverCatching { format.getFloat(MediaFormat.KEY_FRAME_RATE).roundToInt() }.getOrNull()
         } else null
+        val fps = stated?.takeIf { it > 0 } ?: measuredFps(extractor, track)
         if (minOf(width, height) > MAX_SHORT_SIDE) {
             throw IllegalArgumentException("The video is ${width}x$height. Export it at 4K or smaller.")
         }
         if ((fps ?: 0) > MAX_FPS + 1) {
-            throw IllegalArgumentException("The video is $fps fps. Export it at 30 fps.")
+            throw IllegalArgumentException("The video is $fps fps. Export it at $MAX_FPS fps or less.")
         }
+        // So the decoder check below counts the speed too.
+        if (stated == null && fps != null) format.setInteger(MediaFormat.KEY_FRAME_RATE, minOf(fps, MAX_FPS))
         // Declared limits are checked strictly. On the onn, H.264 at 4K and 60 fps (level 5.2) is over them,
         // and its decoder really does refuse to start for such a clip, both for playback and for reading frames.
         if (MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format) == null) {
@@ -152,6 +160,24 @@ fun checkVideo(file: File) {
         extractor.release()
     }
 }
+
+/** Frames per second, from the times of the first frames of [track]. Null if there are too few to tell. */
+private fun measuredFps(extractor: MediaExtractor, track: Int): Int? = runCatching {
+    extractor.selectTrack(track)
+    val times = ArrayList<Long>()
+    while (times.size < 90) {
+        val time = extractor.sampleTime
+        if (time < 0) break
+        times += time
+        if (!extractor.advance()) break
+    }
+    extractor.unselectTrack(track)
+    val span = if (times.size < 10) 0L else times.max() - times.min()
+    val measured = if (span > 0) ((times.size - 1) * 1_000_000.0 / span).roundToInt() else return@runCatching null
+    // A measured speed can be one off. The usual speeds are taken as meant, so a 30 fps clip measured
+    // as 31 isn't checked against the decoder as something faster than it is.
+    listOf(24, 25, 30, 48, 50, 60).firstOrNull { kotlin.math.abs(it - measured) <= 1 } ?: measured
+}.getOrNull()
 
 private fun codecName(mime: String) = when (mime) {
     MediaFormat.MIMETYPE_VIDEO_AVC -> "H.264"
@@ -167,7 +193,8 @@ private fun codecName(mime: String) = when (mime) {
  * (seen with a 4K stock clip), so it's only used to show progress.
  */
 fun videoDurationMs(file: File): Long {
-    val fromFile = withRetriever(file) {
+    // Doesn't wait for a turn: nothing is decoded, and a wallpaper must load while glass frames are being made.
+    val fromFile = withRetriever(file, decodes = false) {
         it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.takeIf { ms -> ms > 0 }
     }
     if (fromFile != null) return fromFile
@@ -192,19 +219,19 @@ fun videoDurationMs(file: File): Long {
 fun videoFrame(file: File, timeUs: Long, width: Int, height: Int, exact: Boolean = false): Bitmap? =
     withRetriever(file) { coverFrame(it, timeUs, width, height, exact) }
 
-private fun <T> withRetriever(file: File, block: (MediaMetadataRetriever) -> T?): T? {
+private fun <T> withRetriever(file: File, decodes: Boolean = true, block: (MediaMetadataRetriever) -> T?): T? {
     val retriever = MediaMetadataRetriever()
     // One at a time: each frame read needs a video decoder.
-    return videoDecoderTurn.withLock {
-        try {
-            retriever.setDataSource(file.path)
-            block(retriever)
-        } catch (e: Exception) {
-            logProblem("Couldn't read video ${file.name}", e)
-            null
-        } finally {
-            runCatching { retriever.release() }
-        }
+    if (decodes) videoDecoderTurn.lock()
+    return try {
+        retriever.setDataSource(file.path)
+        block(retriever)
+    } catch (e: Exception) {
+        logProblem("Couldn't read video ${file.name}", e)
+        null
+    } finally {
+        runCatching { retriever.release() }
+        if (decodes) videoDecoderTurn.unlock()
     }
 }
 
@@ -306,7 +333,6 @@ class BlurTrack private constructor(
         /** Each frame is stretched to the screen, which blurs it further. */
         const val WIDTH = 320
         const val HEIGHT = 180
-        private const val KEPT = 4
         /** 6: read with the player's file reader. 5: shrunk and blurred on the graphics chip. 3: all frames in one file. 2: every frame, 320x180, box blur radius 1 twice. Change when the frames are made differently. */
         private const val FORMAT = 6
 
@@ -357,34 +383,56 @@ class BlurTrack private constructor(
         ): BlurTrack? {
             val (dir, stamp) = dirFor(root, file)
             open(dir, stamp)?.let { return it }
-            dir.deleteRecursively()
-            dir.mkdirs()
             onProgress(0f) // says straight away that the glass is being made
             val started = SystemClock.elapsedRealtime()
             val thread = Process.myTid()
             val priority = Process.getThreadPriority(thread)
             if (background) Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            val made = try {
-                videoDecoderTurn.withLock { make(context, file, dir, durationMs, isActive, onProgress) }
-            } catch (e: Exception) {
-                logProblem("Couldn't make the glass frames for ${file.name}", e)
-                false
+            try {
+                // The folder is only touched during this job's turn. A job that was stopped must not clear
+                // the folder a newer job for the same video has started to fill.
+                videoDecoderTurn.withLock {
+                    // Another job may have made it while this one waited.
+                    open(dir, stamp)?.let { return it }
+                    if (!isActive()) return null
+                    dir.deleteRecursively()
+                    dir.mkdirs()
+                    val made = try {
+                        make(context, file, dir, durationMs, isActive, onProgress)
+                    } catch (e: Exception) {
+                        logProblem("Couldn't make the glass frames for ${file.name}", e)
+                        false
+                    }
+                    if (!made) {
+                        dir.deleteRecursively()
+                        return null
+                    }
+                    File(dir, "stamp").writeText(stamp) // last, so a half-made track is never used
+                    prune(root, dir, file)
+                }
             } finally {
                 if (background) Process.setThreadPriority(thread, priority)
             }
-            if (!made) {
-                dir.deleteRecursively()
-                return null
-            }
-            File(dir, "stamp").writeText(stamp) // last, so a half-made track is never used
-            root.listFiles().orEmpty().filter { it.isDirectory && it != dir }
-                .sortedByDescending { it.lastModified() }.drop(KEPT - 1).forEach { it.deleteRecursively() }
             return open(dir, stamp)?.also {
                 android.util.Log.i(
                     "MonLauncher",
                     "Made ${it.count} glass frames for ${file.name} in ${SystemClock.elapsedRealtime() - started} ms, " +
                         "${it.frames.length() / 1024} KB",
                 )
+            }
+        }
+
+        /**
+         * Removes the glass frames of videos that are no longer in the library, which is the folder [file]
+         * is in. Every video still there keeps its frames, so the wallpaper in use never loses them.
+         * Only during a turn ([videoDecoderTurn]): a folder being filled has no stamp yet.
+         */
+        private fun prune(root: File, made: File, file: File) {
+            val wanted = file.parentFile?.listFiles().orEmpty().filter { isVideoFile(it) }
+                .mapTo(HashSet()) { "${wallpaperVersion(it)}#$FORMAT" }
+            root.listFiles().orEmpty().filter { it.isDirectory && it != made }.forEach { dir ->
+                val stamp = runCatching { File(dir, "stamp").readText() }.getOrNull()
+                if (stamp !in wanted) dir.deleteRecursively()
             }
         }
 
@@ -963,6 +1011,11 @@ private class GlassFrames(private val track: BlurTrack) {
     private var file: RandomAccessFile? = null
     private val jpeg = ByteArray(track.largestFrame)
     @Volatile private var closed = false
+    /** Main thread only: reads that failed in a row. After a few, nothing more is read. */
+    private var failures = 0
+
+    /** True once the frames can't be read, for example their file is gone. The still glass shows then. */
+    val broken get() = failures >= 3
 
     /** The picture for [index] if it's loaded. Also starts loading the next two. */
     fun take(index: Int): ImageBitmap? {
@@ -977,7 +1030,7 @@ private class GlassFrames(private val track: BlurTrack) {
     }
 
     private fun load(frame: Int, wanted: IntArray) {
-        if (holds.any { it == frame }) return
+        if (broken || holds.any { it == frame }) return
         val slot = holds.indices.firstOrNull { it != shown && it != previous && holds[it] !in wanted } ?: return
         holds[slot] = frame
         ready[slot] = false
@@ -991,7 +1044,9 @@ private class GlassFrames(private val track: BlurTrack) {
                 BitmapFactory.decodeByteArray(jpeg, 0, size, options) != null
             }.getOrDefault(false)
             main.post {
-                if (!closed && holds[slot] == frame) {
+                if (closed) return@post
+                if (ok) failures = 0 else failures++
+                if (holds[slot] == frame) {
                     if (ok) ready[slot] = true else holds[slot] = -1
                 }
             }
@@ -1024,12 +1079,12 @@ fun rememberLiveGlass(track: BlurTrack?, clock: VideoClock, running: Boolean, sh
             while (true) {
                 val image = frames.take(0)
                 glass.frame = image
-                if (image != null) return@LaunchedEffect
+                if (image != null || frames.broken) return@LaunchedEffect
                 withFrameNanos { }
             }
         }
         if (!running) return@LaunchedEffect
-        while (true) {
+        while (!frames.broken) {
             val now = withFrameNanos { it }
             val time = clock.shownAt(now + GLASS_LEAD_NS) ?: continue
             val image = frames.take(track.indexAt(time)) ?: continue
@@ -1101,8 +1156,15 @@ private class VideoLoop(
     private var onScreen = false
     private var inFront = false
     private var playing = false
-    /** Set after an error, so a file the TV can't play isn't tried again on every return to Home. */
-    private var failed = false
+    /**
+     * Errors in a row, back to 0 once a frame shows. An error can pass: no decoder was free because glass
+     * frames were being made, or another app took the decoder. So the player is started again a few
+     * times, each wait longer than the last, and once more on each return to Home. After
+     * [MAX_FAILURES] it's left alone until then, so a file the TV can't play isn't tried over and over.
+     */
+    private var failures = 0
+    private val main = Handler(Looper.getMainLooper())
+    private val retry = Runnable { sync() }
     /** Something else needs the decoder for a moment, see [PlayingVideo]. */
     private var lent = false
     private val lend: (Boolean) -> Unit = {
@@ -1115,8 +1177,18 @@ private class VideoLoop(
     }
 
     fun setOnScreen(value: Boolean) {
+        // One more try on each return to Home.
+        if (value && !onScreen && failures >= MAX_FAILURES) failures = MAX_FAILURES - 1
         onScreen = value
         sync()
+    }
+
+    private fun failed() {
+        failures++
+        stop()
+        main.removeCallbacks(retry)
+        // 5, 15 and 45 seconds: a little longer in all than glass frames take to make.
+        if (failures < MAX_FAILURES) main.postDelayed(retry, RETRY_MS * Math.pow(3.0, failures - 1.0).toLong())
     }
 
     fun setInFront(value: Boolean) {
@@ -1131,12 +1203,13 @@ private class VideoLoop(
 
     fun release() {
         PlayingVideo.remove(lend)
+        main.removeCallbacks(retry)
         onScreen = false
         stop()
     }
 
     private fun sync() {
-        if (!onScreen || failed || lent) return stop()
+        if (!onScreen || failures >= MAX_FAILURES || lent) return stop()
         val current = player ?: start() ?: return
         current.playWhenReady = playing && inFront
     }
@@ -1165,7 +1238,9 @@ private class VideoLoop(
         exo.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
         exo.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                if (player === exo) onRendering(true)
+                if (player !== exo) return
+                failures = 0
+                onRendering(true)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1174,8 +1249,7 @@ private class VideoLoop(
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 logProblem("Video wallpaper ${file.name} stopped: ${error.errorCodeName}", error)
-                failed = true
-                stop()
+                if (player === exo) failed()
             }
         })
         exo.setVideoFrameMetadataListener { presentationUs, releaseNs, _, _ -> clock.onFrame(presentationUs, releaseNs) }
@@ -1194,8 +1268,7 @@ private class VideoLoop(
         exo
     } catch (e: Exception) {
         logProblem("Couldn't play video wallpaper ${file.name}", e)
-        failed = true
-        stop()
+        failed()
         null
     }
 
@@ -1206,6 +1279,11 @@ private class VideoLoop(
         clock.clear()
         // The surface keeps no picture once the player is gone: the poster covers it again.
         onRendering(false)
+    }
+
+    private companion object {
+        const val MAX_FAILURES = 4
+        const val RETRY_MS = 5_000L
     }
 }
 

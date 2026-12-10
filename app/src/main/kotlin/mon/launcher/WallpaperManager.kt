@@ -59,6 +59,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,6 +94,9 @@ fun WallpaperManager(
     var menuFor by remember { mutableStateOf<File?>(null) }
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
+    /** A video from Download that's being brought in, for the progress panel. */
+    var importing by remember { mutableStateOf<UploadProgress?>(null) }
+    var importJob by remember { mutableStateOf<Job?>(null) }
     val requesters = remember { HashMap<String, FocusRequester>() }
     fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
 
@@ -167,14 +171,38 @@ fun WallpaperManager(
                             onClick = onClick@{
                                 if (busy) return@onClick
                                 busy = true
-                                scope.launch {
-                                    val copy = withContext(Dispatchers.IO) { runCatching { library.import(file) }.getOrNull() }
-                                    busy = false
-                                    if (copy != null) {
-                                        onPick(copy)
-                                        onChanged()
-                                        refresh++
-                                        awaitFocus { requester(copy.path) }
+                                val size = file.length()
+                                // A video takes a while: it's checked, copied, and its glass frames are made.
+                                if (isVideoFile(file)) importing = UploadProgress(file.name, size, size)
+                                importJob = scope.launch {
+                                    val job = coroutineContext[Job]
+                                    try {
+                                        val result = withContext(Dispatchers.IO) {
+                                            var last = -1f
+                                            runCatching {
+                                                library.import(file, isActive = { job?.isActive == true }) { step, done ->
+                                                    if (done - last >= 0.01f) {
+                                                        last = done
+                                                        importing = UploadProgress(file.name, size, size, step, done)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        importing = null
+                                        val copy = result.getOrNull()
+                                        if (copy != null) {
+                                            onPick(copy)
+                                            onChanged()
+                                            refresh++
+                                            awaitFocus { requester(copy.path) }
+                                        } else {
+                                            val reason = result.exceptionOrNull()?.message ?: "It couldn't be read."
+                                            Toast.makeText(context, "Couldn't use ${file.name}. $reason", Toast.LENGTH_LONG).show()
+                                        }
+                                    } finally {
+                                        // Also when Back cancelled it.
+                                        busy = false
+                                        importing = null
                                     }
                                 }
                             },
@@ -200,6 +228,9 @@ fun WallpaperManager(
                 onDismiss = { uploading = false },
             )
         }
+
+        // Back stops the import: nothing is kept.
+        importing?.let { UploadProgressPanel(it, onDismiss = { importJob?.cancel() }) }
 
         menuFor?.let { file ->
             ChoiceMenu(
@@ -299,12 +330,13 @@ private fun UploadProgressPanel(progress: UploadProgress, onDismiss: () -> Unit)
     val step = progress.step
     val title = when {
         step == WallpaperLibrary.Step.Glass -> "Preparing the glass"
+        step == WallpaperLibrary.Step.Picture -> "Almost done"
         progress.checking -> "Checking"
         else -> "Receiving"
     }
     GlassPanel(title, width = 680.dp, onDismiss = onDismiss) {
         PanelNote(progress.name, Modifier.padding(top = 4.dp), style = PanelText.heading)
-        val fraction = if (step != null) progress.done
+        val fraction = if (step == WallpaperLibrary.Step.Glass) progress.done
             else if (progress.total > 0) (progress.received.toFloat() / progress.total).coerceIn(0f, 1f) else 0f
         Box(
             Modifier.padding(horizontal = 14.dp, vertical = 14.dp).fillMaxWidth().height(6.dp)
@@ -315,6 +347,7 @@ private fun UploadProgressPanel(progress: UploadProgress, onDismiss: () -> Unit)
         PanelNote(
             when {
                 step == WallpaperLibrary.Step.Glass -> "${(progress.done * 100).toInt()}%. So the dock's glass can follow the video."
+                step == WallpaperLibrary.Step.Picture -> "Getting it ready to show…"
                 progress.checking -> "Making sure the TV can show it…"
                 else -> "${progress.received / 1_000_000} of ${progress.total / 1_000_000} MB"
             },
@@ -351,7 +384,10 @@ private fun UploadPanel(
         address = server.address(context)
         onDispose { server.stop() }
     }
-    LaunchedEffect(Unit) {
+    // Not while a file is arriving or being prepared. Starts again after a file was refused.
+    val waiting = progress == null
+    LaunchedEffect(waiting) {
+        if (!waiting) return@LaunchedEffect
         delay(LAN_PAGE_MINUTES * 60_000L)
         onDismiss()
     }
