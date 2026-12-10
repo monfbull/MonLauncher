@@ -67,6 +67,11 @@ class MainActivity : ComponentActivity() {
     private var wallpaperLoad: Job? = null
     /** Stops the same wallpaper from loading twice. */
     private var wallpaperLoading: String? = null
+    /** No key pressed for [IDLE_MS]: a video wallpaper pauses until the next key. */
+    private var idle by mutableStateOf(false)
+    private var idleTimer: Job? = null
+    /** Makes the video wallpaper's glass frames. */
+    private var trackJob: Job? = null
     /** Versions of wallpapers that couldn't be shown, so they aren't tried on every return to Home. */
     private val brokenWallpapers = HashSet<String>()
     /** When true, the lateinit fields are not set. */
@@ -153,6 +158,8 @@ class MainActivity : ComponentActivity() {
                         welcome.markSeen()
                         showWelcome = false
                     },
+                    idle = idle,
+                    onActive = ::restartIdleTimer,
                 )
             }
         }
@@ -172,9 +179,8 @@ class MainActivity : ComponentActivity() {
             addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE)
         })
 
-        if (checkSelfPermission(photoPermission) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(photoPermission), 1)
-        }
+        val missing = mediaPermissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
 
         keepWeatherFresh()
         keepUpdateChecked()
@@ -214,11 +220,21 @@ class MainActivity : ComponentActivity() {
         // check covers anything it missed, without re-reading every app's label on each return to Home.
         if (packagesChangedSinceRead()) refreshApps()
         refreshWallpaper()
+        restartIdleTimer()
         // Load the grid pictures again in the background, so opening and scrolling the grid doesn't load
         // them while it moves. The dock's were kept. Hidden apps load when their page opens, as at start.
         if (picturesTrimmed) {
             picturesTrimmed = false
             home?.let { current -> lifecycleScope.launch { images.preload(current.grid + current.dock) } }
+        }
+    }
+
+    private fun restartIdleTimer() {
+        idle = false
+        idleTimer?.cancel()
+        idleTimer = lifecycleScope.launch {
+            kotlinx.coroutines.delay(IDLE_MS)
+            idle = true
         }
     }
 
@@ -265,6 +281,7 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!recovering && event.action == KeyEvent.ACTION_DOWN && event.keyCode in ARROW_KEYS) sounds.arrowPressed()
+        if (!recovering && event.action == KeyEvent.ACTION_DOWN) restartIdleTimer()
         return super.dispatchKeyEvent(event)
     }
 
@@ -353,10 +370,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Resets dock, hidden apps, settings and caches. Wallpaper photos are kept. */
+    /** Resets dock, hidden apps, settings and caches. Wallpaper photos and videos are kept. */
     private fun resetLauncher() {
         listOf("home", "settings", WeatherService.PREFS, Updater.PREFS).forEach { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }
-        File(filesDir, "wallpaper").deleteRecursively()
+        wallpaperCacheRoot(this).deleteRecursively()
+        blurTrackRoot(this).deleteRecursively()
         cacheDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
     }
 
@@ -393,12 +411,14 @@ class MainActivity : ComponentActivity() {
             val version = candidates.firstOrNull()?.second
             if (version == wallpaper?.version || (version != null && version == wallpaperLoading)) return@launch
             wallpaperLoad?.cancel()
+            // Stopped now: a new video's first frame can't be read while the old one's glass frames are made.
+            trackJob?.cancel()
             wallpaperLoading = version
             wallpaperLoad = launch {
                 // The chosen one, else the next that works. A broken one is remembered and skipped.
                 for ((file, fileVersion) in candidates) {
                     val loaded = withContext(Dispatchers.Default) {
-                        runCatching { Wallpaper.load(File(filesDir, "wallpaper"), file) }
+                        runCatching { Wallpaper.load(wallpaperCacheRoot(this@MainActivity), file) }
                             .onFailure { e -> logProblem("Couldn't load wallpaper ${file.name}", e) }
                             .getOrNull()
                     }
@@ -409,12 +429,29 @@ class MainActivity : ComponentActivity() {
                     }
                     wallpaper = loaded.images
                     wallpaperLoading = null
+                    loadBlurTrack(loaded.images.video)
                     loaded.saveToCache?.let { withContext(Dispatchers.IO) { it() } }
                     return@launch
                 }
                 wallpaper = null
                 wallpaperLoading = null
+                loadBlurTrack(null)
             }
+        }
+    }
+
+    /** A video's glass frames are made after its poster is showing: it can take a minute. */
+    private fun loadBlurTrack(video: VideoWallpaper?) {
+        trackJob?.cancel()
+        if (video == null) return
+        trackJob = lifecycleScope.launch {
+            val job = coroutineContext[Job]
+            val track = withContext(Dispatchers.IO) {
+                runCatching { BlurTrack.load(this@MainActivity, blurTrackRoot(this@MainActivity), video.file, video.durationMs, { job?.isActive == true }, background = true) }
+                    .onFailure { logProblem("Couldn't load the glass frames for ${video.file.name}", it) }
+                    .getOrNull()
+            }
+            video.track = track
         }
     }
 
@@ -460,6 +497,9 @@ class MainActivity : ComponentActivity() {
         store.save(next.saved)
     }
 }
+
+/** A video wallpaper pauses after this long without a key press. */
+private const val IDLE_MS = 5 * 60_000L
 
 private val ARROW_KEYS = setOf(
     KeyEvent.KEYCODE_DPAD_UP,

@@ -138,12 +138,24 @@ fun PhotoTile(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Marks a video with a play symbol. */
+    video: Boolean = false,
 ) {
     FocusableTile(
         size, requester, onClick, onLongPress, modifier,
         surface = { lit -> tileSurface(lit, TILE_CORNER, rimBright = 0.7f) },
     ) {
         image?.let { Image(it, description, Modifier.fillMaxSize().clip(tileShape), contentScale = ContentScale.Crop) }
+        if (video) {
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(8.dp).size(26.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText("▶", style = TextStyle(color = Color.White, fontSize = 11.sp))
+            }
+        }
     }
 }
 

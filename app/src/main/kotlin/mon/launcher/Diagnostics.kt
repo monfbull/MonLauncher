@@ -108,10 +108,14 @@ object DiagnosticsReport {
         appendLine("Device: ${deviceName()} (${Build.DEVICE})")
         appendLine("Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), build ${Build.FINGERPRINT}")
         appendLine("Screen: ${screen(context)}")
+        appendLine("Memory: ${"%.1f".format(totalMemory(context) / 1e9)} GB" + if (lowMemoryForVideo(context)) " (low for video wallpapers)" else "")
         appendLine("TV on for ${TimeUnit.MILLISECONDS.toMinutes(SystemClock.elapsedRealtime())} min (since it last restarted)")
         appendLine("Default home app: ${if (isDefaultHome(context)) "yes" else "no"}")
-        val photos = context.checkSelfPermission(photoPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        appendLine("Photo access (wallpaper imports from Download): ${if (photos) "granted" else "not granted"}")
+        val granted = mediaPermissions.filter { context.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        appendLine("Photo access (wallpaper imports from Download): ${if (photoPermission in granted) "granted" else "not granted"}")
+        if (mediaPermissions.size > 1) {
+            appendLine("Video access (video wallpaper imports): ${if (granted.size == mediaPermissions.size) "granted" else "not granted"}")
+        }
         appendLine()
 
         val crashes = CrashLog.reports(context)

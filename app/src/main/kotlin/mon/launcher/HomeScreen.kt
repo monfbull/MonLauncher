@@ -52,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -183,6 +184,10 @@ fun HomeScreen(
     showWelcome: Boolean,
     onShowWelcome: () -> Unit,
     onWelcomeDone: () -> Unit,
+    /** No key pressed for a while: a video wallpaper pauses. */
+    idle: Boolean = false,
+    /** The bare home screen is back after something was open on top: the wait for [idle] starts again. */
+    onActive: () -> Unit = {},
 ) {
     var overlay by remember { mutableStateOf(Overlay.None) }
     var menu by remember { mutableStateOf<MenuTarget?>(null) }
@@ -194,6 +199,10 @@ fun HomeScreen(
     // itself, so the wallpaper is back on the very frame the grid starts to close.
     var gridSettled by remember { mutableStateOf(false) }
     val wallpaperCovered = gridSettled && overlay != Overlay.None && wallpaper != null
+    val video = wallpaper?.video
+    // True once a frame of the video is on screen. Until then the still poster shows.
+    var videoRendering by remember(video) { mutableStateOf(false) }
+    val videoClock = remember { VideoClock() }
     val settingsFocus = remember { FocusRequester() }
     // Last focused dock app, used when moving Down from the settings button.
     var lastDockApp by remember { mutableStateOf<String?>(null) }
@@ -344,13 +353,32 @@ fun HomeScreen(
         }
     }
 
+    // The video plays only on the bare home screen. Anything opened on top pauses it on its current frame.
+    val bare = overlay == Overlay.None && !showSettings && !showWallpapers && menu == null && !showWelcome
+    val videoPlaying = bare && !idle
+    // Keys pressed in a dialog never reach the activity, so closing the last thing on top counts as one.
+    LaunchedEffect(bare) { if (bare) onActive() }
+    val liveGlass = rememberLiveGlass(
+        video?.track, videoClock, running = video != null && videoPlaying && videoRendering, showing = videoRendering,
+    )
+
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides remember(scrollMargin) { MinimalScroll(scrollMargin) },
         LocalWallpaper provides wallpaper,
+        LocalLiveGlass provides liveGlass,
     ) {
         // No background here: WallpaperLayer fills black only where the wallpaper doesn't cover.
         Box(Modifier.fillMaxSize().onSizeChanged { screen = it }) {
-            WallpaperLayer(wallpaper?.sharpImage, covered = wallpaperCovered)
+            // Released while the wallpaper screen is open: an upload's glass frames need the decoder.
+            if (video != null && !showWallpapers) {
+                key(video) { VideoWallpaperLayer(video, videoClock, videoPlaying) { videoRendering = it } }
+            }
+            // For a video, the poster fades out once the video is showing, and back in if it stops.
+            WallpaperLayer(
+                if (video != null && videoRendering) null else wallpaper?.sharpImage,
+                covered = wallpaperCovered,
+                seeThrough = video != null,
+            )
 
             Clock(
                 weather = weather,
@@ -861,7 +889,7 @@ private fun Modifier.opensOn(key: Key, action: () -> Unit) = onPreviewKeyEvent {
  * next change, this lets go of the old image as soon as the fade ends. Skips drawing while [covered].
  */
 @Composable
-private fun WallpaperLayer(image: ImageBitmap?, covered: Boolean) {
+private fun WallpaperLayer(image: ImageBitmap?, covered: Boolean, seeThrough: Boolean = false) {
     var shown by remember { mutableStateOf(image) }
     var leaving by remember { mutableStateOf<ImageBitmap?>(null) }
     val fade = remember { Animatable(1f) }
@@ -875,9 +903,12 @@ private fun WallpaperLayer(image: ImageBitmap?, covered: Boolean) {
     }
     // Something opaque is on top: drawing the wallpaper would only be painted over.
     if (covered) return
-    // The screen is black wherever the wallpaper doesn't cover it: with no wallpaper, and during a fade.
-    // Once a wallpaper is fully shown it covers everything, so there's nothing to fill.
-    Box(Modifier.fillMaxSize().drawBehind { if (shown == null || fade.value < 1f) drawRect(Color.Black) })
+    // Over a video wallpaper, empty means the video shows through.
+    if (!seeThrough) {
+        // The screen is black wherever the wallpaper doesn't cover it: with no wallpaper, and during a fade.
+        // Once a wallpaper is fully shown it covers everything, so there's nothing to fill.
+        Box(Modifier.fillMaxSize().drawBehind { if (shown == null || fade.value < 1f) drawRect(Color.Black) })
+    }
     leaving?.let {
         Image(it, null, Modifier.fillMaxSize().graphicsLayer { alpha = 1f - fade.value }, contentScale = ContentScale.Crop)
     }
