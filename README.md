@@ -7,7 +7,7 @@
 
 **A clean home screen for Android TV and Google TV.**
 
-![MonLauncher home screen with the dock](docs/screenshots/home-0.3.0.png)
+![MonLauncher home screen with the dock](docs/screenshots/home-0.3.0-2.png)
 
 Shown with the [Projectivy Icon Pack](#icon-packs).
 
