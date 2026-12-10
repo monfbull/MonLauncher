@@ -11,7 +11,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +26,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -123,22 +123,32 @@ fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean
                     animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
                     label = "weatherPulse",
                 )
+                // Faded through its color, not a layer: a layer cuts the shadow off at the text's edges.
                 BasicText(
                     "Loading weather…",
-                    Modifier.graphicsLayer { alpha = pulse },
-                    style = small.copy(color = Color.White),
+                    style = small.copy(color = Color.White.copy(alpha = pulse)),
+                    overflow = TextOverflow.Visible,
                 )
             }
         }
         reading?.let { reading ->
             // A bigger gap than above the date: it belongs to the block, but it's a separate thing.
+            // The row is a touch shorter than a line of this text. Text that doesn't fit is cut off at its
+            // edges by default, shadow included, which left the shadow as a box around the numbers. So
+            // these aren't cut off.
             Row(Modifier.padding(top = 10.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
                 WeatherIcon(reading.sky, Modifier.size(24.dp))
-                BasicText("${Weather.degrees(reading.temperature, fahrenheit)}°", Modifier.padding(start = 8.dp), style = small)
+                BasicText(
+                    "${Weather.degrees(reading.temperature, fahrenheit)}°",
+                    Modifier.padding(start = 8.dp),
+                    style = small,
+                    overflow = TextOverflow.Visible,
+                )
                 BasicText(
                     "${Weather.degrees(reading.high, fahrenheit)}° / ${Weather.degrees(reading.low, fahrenheit)}°",
                     Modifier.padding(start = 16.dp),
                     style = small.copy(color = Color.White.copy(alpha = 0.6f)),
+                    overflow = TextOverflow.Visible,
                 )
             }
         }
