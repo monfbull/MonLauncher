@@ -186,6 +186,8 @@ fun HomeScreen(
     onWelcomeDone: () -> Unit,
     /** No key pressed for a while: a video wallpaper pauses. */
     idle: Boolean = false,
+    /** The bare home screen is back after something was open on top: the wait for [idle] starts again. */
+    onActive: () -> Unit = {},
 ) {
     var overlay by remember { mutableStateOf(Overlay.None) }
     var menu by remember { mutableStateOf<MenuTarget?>(null) }
@@ -352,7 +354,11 @@ fun HomeScreen(
     }
 
     // The video plays only on the bare home screen. Anything opened on top pauses it on its current frame.
-    val videoPlaying = overlay == Overlay.None && !showSettings && !showWallpapers && menu == null && !showWelcome && !idle
+    val bare = overlay == Overlay.None && !showSettings && !showWallpapers && menu == null && !showWelcome
+    val videoPlaying = bare && !idle
+    // Keys pressed in a dialog (settings, wallpapers, a menu) never reach the activity, which is where
+    // key presses are counted. So closing the last thing on top counts as one.
+    LaunchedEffect(bare) { if (bare) onActive() }
     val liveGlass = rememberLiveGlass(
         video?.track, videoClock, running = video != null && videoPlaying && videoRendering, showing = videoRendering,
     )
@@ -900,8 +906,9 @@ private fun WallpaperLayer(image: ImageBitmap?, covered: Boolean, seeThrough: Bo
     // Something opaque is on top: drawing the wallpaper would only be painted over.
     if (covered) return
     // Over a video wallpaper, empty means the video shows through.
-    if (!seeThrough) {    // The screen is black wherever the wallpaper doesn't cover it: with no wallpaper, and during a fade.
-    // Once a wallpaper is fully shown it covers everything, so there's nothing to fill.
+    if (!seeThrough) {
+        // The screen is black wherever the wallpaper doesn't cover it: with no wallpaper, and during a fade.
+        // Once a wallpaper is fully shown it covers everything, so there's nothing to fill.
         Box(Modifier.fillMaxSize().drawBehind { if (shown == null || fade.value < 1f) drawRect(Color.Black) })
     }
     leaving?.let {

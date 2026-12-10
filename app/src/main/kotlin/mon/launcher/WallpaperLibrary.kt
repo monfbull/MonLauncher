@@ -28,6 +28,9 @@ val photoPermission: String =
 /** Where video wallpapers' glass frames are kept. See [BlurTrack]. */
 fun blurTrackRoot(context: Context) = File(context.filesDir, "wallpaper-track")
 
+/** Where the pictures made from each wallpaper are kept. See [Wallpaper.load]. */
+fun wallpaperCacheRoot(context: Context) = File(context.filesDir, "wallpaper")
+
 /** Android 13 and later split reading videos from reading images. */
 val mediaPermissions: List<String> =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) listOf(photoPermission, android.Manifest.permission.READ_MEDIA_VIDEO)
@@ -72,19 +75,59 @@ class WallpaperLibrary(private val context: Context) {
         val have = list().map { it.name to it.length() }.toSet()
         return images(downloads, depth = 3)
             .filter { (it.name to it.length()) !in have }
+            // Films and other videos too large to be a wallpaper aren't offered.
+            .filter { !isVideoFile(it) || it.length() <= MAX_VIDEO_BYTES }
             .sortedByDescending { it.lastModified() }
     }
 
-    fun import(file: File): File = file.inputStream().use { save(file.name, it) }
+    /** Copies a file from Download into the library. Throws like [save]. */
+    fun import(file: File, isActive: () -> Boolean = { true }, onStep: (Step, Float) -> Unit = { _, _ -> }): File {
+        if (isVideoFile(file)) {
+            // Checked before it's copied: a film in Download is refused straight away.
+            if (file.length() > MAX_VIDEO_BYTES) throw IllegalArgumentException("Video is larger than ${MAX_VIDEO_BYTES / 1_000_000} MB")
+            checkVideo(file)
+        }
+        return file.inputStream().use { save(file.name, it, isActive = isActive, onStep = onStep) }
+    }
+
+    /** [Glass]: a video's glass frames are being made. [Picture]: what the TV shows of the file is, see [prepare]. */
+    enum class Step { Glass, Picture }
+
+    /**
+     * Makes what the TV shows of [file] now, so it's there the moment the file is reported as arrived:
+     * its thumbnail, and with [asWallpaper] the wallpaper pictures. For a large photo each takes a second
+     * or more. Nothing is lost if this fails: they're made again when first shown. Blocks.
+     */
+    fun prepare(file: File, asWallpaper: Boolean) {
+        runCatching {
+            val cached = thumbFile(file)
+            if (!cached.exists()) decodeSmall(file)?.let { small ->
+                writeThumb(cached, small)
+                small.recycle()
+            }
+        }.onFailure { logProblem("Couldn't make a thumbnail for ${file.name}", it) }
+        if (!asWallpaper) return
+        runCatching {
+            Wallpaper.load(wallpaperCacheRoot(context), file)?.let { loaded ->
+                loaded.saveToCache?.invoke()
+                // Only the saved copies were wanted. The launcher reads them when it sets the wallpaper.
+                loaded.images.run { listOf(sharp, glass, heavy) }.forEach { it.recycle() }
+            }
+        }.onFailure { logProblem("Couldn't prepare wallpaper ${file.name}", it) }
+    }
 
     /**
      * Throws and keeps nothing if [data] is too large, isn't a readable image or a video this TV can play,
-     * or ends before [expectedBytes] (an upload that was cut off).
+     * ends before [expectedBytes] (an upload that was cut off), or [isActive] turns false (it was cancelled).
+     * [onStep]: what's being done to a video after it's saved, and how far along (0..1).
      */
-    enum class Step { Glass }
-
-    /** [onStep]: what's being done to a video after it's saved, and how far along (0..1). */
-    fun save(name: String, data: InputStream, expectedBytes: Long? = null, onStep: (Step, Float) -> Unit = { _, _ -> }): File {
+    fun save(
+        name: String,
+        data: InputStream,
+        expectedBytes: Long? = null,
+        isActive: () -> Boolean = { true },
+        onStep: (Step, Float) -> Unit = { _, _ -> },
+    ): File {
         folder.mkdirs()
         val target = uniqueName(safeName(name))
         val video = isVideoFile(target)
@@ -96,6 +139,7 @@ class WallpaperLibrary(private val context: Context) {
                 while (true) {
                     val n = data.read(buffer)
                     if (n < 0) break
+                    if (!isActive()) throw IllegalArgumentException(CANCELLED)
                     total += n
                     if (total > limitBytes) throw IllegalArgumentException("${if (video) "Video" else "Image"} is larger than ${limitBytes / 1_000_000} MB")
                     out.write(buffer, 0, n)
@@ -107,7 +151,8 @@ class WallpaperLibrary(private val context: Context) {
             if (!video) return target
             // The glass frames are made now, so the glass follows the video from the first time it plays.
             // If this fails, they're made again when the video is shown.
-            BlurTrack.load(context, blurTrackRoot(context), target, videoDurationMs(target)) { onStep(Step.Glass, it) }
+            BlurTrack.load(context, blurTrackRoot(context), target, videoDurationMs(target), isActive) { onStep(Step.Glass, it) }
+            if (!isActive()) throw IllegalArgumentException(CANCELLED)
             return target
         } catch (e: Exception) {
             target.delete()
@@ -172,17 +217,21 @@ class WallpaperLibrary(private val context: Context) {
         val key = wallpaperVersion(file)
         thumbs.get(key)?.let { return it }
         return withContext(THUMBNAIL_DECODER) {
-            // "#2": made with ImageDecoder, so phone photos are upright. Older thumbnails are made again.
-            val cached = File(thumbDir, Integer.toHexString("$key#2".hashCode()) + ".jpg")
+            val cached = thumbFile(file)
             val bitmap = (if (cached.exists()) BitmapFactory.decodeFile(cached.path) else null)
-                ?: decodeSmall(file)?.also { small ->
-                    runCatching {
-                        thumbDir.mkdirs()
-                        cached.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-                    }
-                }
+                // A video's frame may wait a minute for glass frames to finish. On a thread of its own,
+                // so photos' thumbnails don't wait behind it.
+                ?: (if (isVideoFile(file)) withContext(VIDEO_THUMBNAIL_DECODER) { decodeSmall(file) } else decodeSmall(file))?.also { small -> runCatching { writeThumb(cached, small) } }
             bitmap?.drawOnly()?.asImageBitmap()?.also { it.prepareToDraw(); thumbs.put(key, it) }
         }
+    }
+
+    /** "#2": made with ImageDecoder, so phone photos are upright. Older thumbnails are made again. */
+    private fun thumbFile(file: File) = File(thumbDir, Integer.toHexString("${wallpaperVersion(file)}#2".hashCode()) + ".jpg")
+
+    private fun writeThumb(cached: File, small: Bitmap) {
+        thumbDir.mkdirs()
+        cached.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 88, it) }
     }
 
     /** Thumbnails are shown at 16:9, so they're decoded straight to that shape: nothing visible is lost. */
@@ -235,6 +284,9 @@ class WallpaperLibrary(private val context: Context) {
          */
         @OptIn(ExperimentalCoroutinesApi::class)
         val THUMBNAIL_DECODER = Dispatchers.IO.limitedParallelism(2)
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val VIDEO_THUMBNAIL_DECODER = Dispatchers.IO.limitedParallelism(1)
+        const val CANCELLED = "Cancelled"
         val EXTENSIONS = setOf("jpg", "jpeg", "png", "webp") + VIDEO_EXTENSIONS
         const val THUMB_WIDTH = 480
         const val MAX_BYTES = 60_000_000L
