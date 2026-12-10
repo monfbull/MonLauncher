@@ -20,7 +20,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
-import android.os.SystemClock
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.OptIn
@@ -356,7 +355,6 @@ class BlurTrack private constructor(
             val (dir, stamp) = dirFor(root, file)
             open(dir, stamp)?.let { return it }
             onProgress(0f) // says straight away that the glass is being made
-            val started = SystemClock.elapsedRealtime()
             val thread = Process.myTid()
             val priority = Process.getThreadPriority(thread)
             if (background) Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
@@ -384,13 +382,7 @@ class BlurTrack private constructor(
             } finally {
                 if (background) Process.setThreadPriority(thread, priority)
             }
-            return open(dir, stamp)?.also {
-                android.util.Log.i(
-                    "MonLauncher",
-                    "Made ${it.count} glass frames for ${file.name} in ${SystemClock.elapsedRealtime() - started} ms, " +
-                        "${it.frames.length() / 1024} KB",
-                )
-            }
+            return open(dir, stamp)
         }
 
         /** Removes the frames of videos no longer in the library. Call during a turn. */
@@ -472,10 +464,6 @@ class BlurTrack private constructor(
                 var inputDone = false
                 var fed = 0L
                 val fileBytes = file.length().coerceAtLeast(1)
-                // For the log.
-                var waitNs = 0L
-                var frameNs = 0L
-                var saveNs = 0L
                 File(dir, "frames").outputStream().buffered(256 * 1024).use { out ->
                     while (true) {
                         if (!isActive()) return false
@@ -493,13 +481,10 @@ class BlurTrack private constructor(
                                 }
                             }
                         }
-                        val t0 = System.nanoTime()
                         val outIndex = decoder.dequeueOutputBuffer(info, 10_000)
-                        waitNs += System.nanoTime() - t0
                         if (outIndex < 0) continue
                         val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         val hasFrame = info.size > 0
-                        val t1 = System.nanoTime()
                         if (gl != null) {
                             if (hasFrame) gl.expectFrame()
                             decoder.releaseOutputBuffer(outIndex, hasFrame)
@@ -516,8 +501,6 @@ class BlurTrack private constructor(
                             }
                             decoder.releaseOutputBuffer(outIndex, false)
                         }
-                        val t2 = System.nanoTime()
-                        frameNs += t2 - t1
                         if (hasFrame) {
                             jpeg.reset()
                             bitmap.compress(Bitmap.CompressFormat.JPEG, 90, jpeg)
@@ -532,7 +515,6 @@ class BlurTrack private constructor(
                                     .coerceIn(0f, 1f),
                             )
                         }
-                        saveNs += System.nanoTime() - t2
                         if (end) break
                     }
                 }
@@ -545,11 +527,6 @@ class BlurTrack private constructor(
                         out.writeInt(sizes[i])
                     }
                 }
-                android.util.Log.i(
-                    "MonLauncher",
-                    "Glass frames (${if (gpu) "graphics chip" else "copied"}, ${decoder.name}): waiting for the decoder " +
-                        "${waitNs / 1_000_000} ms, shrinking and blurring ${frameNs / 1_000_000} ms, saving ${saveNs / 1_000_000} ms",
-                )
                 return true
             } finally {
                 runCatching { codec?.stop() }
@@ -1185,15 +1162,6 @@ private class VideoLoop(
             }
         })
         exo.setVideoFrameMetadataListener { presentationUs, releaseNs, _, _ -> clock.onFrame(presentationUs, releaseNs) }
-        exo.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-            override fun onDroppedVideoFrames(
-                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
-                droppedFrames: Int,
-                elapsedMs: Long,
-            ) {
-                android.util.Log.i("MonLauncher", "Video wallpaper dropped $droppedFrames frames in $elapsedMs ms")
-            }
-        })
         exo.setVideoSurfaceView(view)
         exo.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         exo.prepare()
