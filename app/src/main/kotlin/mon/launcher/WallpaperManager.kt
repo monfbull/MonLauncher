@@ -35,6 +35,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +71,7 @@ import java.io.File
 private val THUMB = DpSize(188.dp, 106.dp)
 private const val COLUMNS = 4
 /** Space under each thumbnail for the "Current" label. */
-private val CAPTION = 32.dp
+private val CAPTION = 26.dp
 
 private val titleStyle = TextStyle(color = Color.White, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 26.sp)
 private val sectionStyle = TextStyle(color = Color.White.copy(alpha = 0.7f), fontFamily = Inter, fontWeight = FontWeight.Medium, fontSize = 15.sp)
@@ -120,11 +122,13 @@ fun WallpaperManager(
 
             // Wait for the list before showing focusable items, so focus starts on the current wallpaper.
             val (mine, downloads) = lists ?: return@Box
+            val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
             LazyVerticalGrid(
                 columns = GridCells.Fixed(COLUMNS),
-                contentPadding = PaddingValues(start = 64.dp, end = 64.dp, top = 36.dp, bottom = 40.dp),
+                contentPadding = PaddingValues(start = 64.dp, end = 64.dp, top = 28.dp, bottom = 40.dp),
                 horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                state = gridState,
                 modifier = Modifier.fillMaxSize().graphicsLayer { translationY = (1f - appear.value) * 28.dp.toPx() },
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -141,12 +145,15 @@ fun WallpaperManager(
                     }
                 }
                 item(key = UPLOAD_KEY) {
-                    TextTile(
-                        "Upload from phone\nor computer",
-                        THUMB,
-                        onClick = { uploading = true },
-                        requester = requester(UPLOAD_KEY),
-                    )
+                    // Moving back up to the top row shows the title again.
+                    Box(Modifier.onFocusChanged { if (it.hasFocus) scope.launch { gridState.animateScrollToItem(0) } }) {
+                        TextTile(
+                            "Upload from phone\nor computer",
+                            THUMB,
+                            onClick = { uploading = true },
+                            requester = requester(UPLOAD_KEY),
+                        )
+                    }
                 }
                 section("Your wallpapers")
                 if (mine.isEmpty()) note("None yet. Upload one, or pick one from Downloads below.")
@@ -270,7 +277,7 @@ private const val UPLOAD_KEY = "upload"
 
 private fun androidx.compose.foundation.lazy.grid.LazyGridScope.section(title: String) {
     item(span = { GridItemSpan(maxLineSpan) }) {
-        BasicText(title, Modifier.padding(top = 10.dp), style = sectionStyle)
+        BasicText(title, Modifier.padding(top = 4.dp), style = sectionStyle)
     }
 }
 
@@ -278,6 +285,7 @@ private fun androidx.compose.foundation.lazy.grid.LazyGridScope.note(text: Strin
     item(span = { GridItemSpan(maxLineSpan) }) { BasicText(text, style = noteStyle) }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun Thumbnail(
     file: File,
@@ -288,11 +296,17 @@ private fun Thumbnail(
     onLongPress: () -> Unit,
 ) {
     val image by produceState<ImageBitmap?>(null, file) { value = library.thumbnail(file) }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    // Focus scrolls only the picture into view, so ask for the label under it as well.
+    val whole = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    Column(
+        Modifier.bringIntoViewRequester(whole).onFocusChanged { if (it.hasFocus) scope.launch { whole.bringIntoView() } },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         PhotoTile(image, file.name, THUMB, requester, onClick, onLongPress, video = isVideoFile(file))
         // Label below the thumbnail, not a mark on it, so it isn't confused with focus.
         Row(
-            Modifier.height(CAPTION).padding(top = 10.dp),
+            Modifier.height(CAPTION).padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
