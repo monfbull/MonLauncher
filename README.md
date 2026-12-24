@@ -46,7 +46,7 @@ Requires Android 11 or newer.
 | Onn 4K Plus | Confirmed | Main test device |
 | Google TV Streamer | Confirmed | Android 14 |
 | Chromecast with Google TV (4K and HD) | Should work | Android 12 or 14, depending on updates |
-| Onn 4K Pro | Should work | |
+| Onn 4K Pro | Confirmed | |
 | NVIDIA Shield TV | Should work | Android 11. Tested on the Android 11 Android TV emulator, not yet on a real Shield |
 | Other Android TV and Google TV devices, including TVs | Should work | Android 11 or newer, confirmed on TCL Google TV |
 | Fire TV (Fire OS) | Not supported | Installs on Fire OS 8, but Amazon blocks third-party home screens |
