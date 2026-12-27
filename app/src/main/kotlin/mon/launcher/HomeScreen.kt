@@ -366,6 +366,7 @@ fun HomeScreen(
         LocalBringIntoViewSpec provides remember(scrollMargin) { MinimalScroll(scrollMargin) },
         LocalWallpaper provides wallpaper,
         LocalLiveGlass provides liveGlass,
+        LocalFocusGlow provides settings.focusGlow,
     ) {
         // No background here: WallpaperLayer fills black only where the wallpaper doesn't cover.
         Box(Modifier.fillMaxSize().onSizeChanged { screen = it }) {
@@ -669,6 +670,7 @@ private fun Dock(
                         requester = requesters.requesterFor(tile.packageName),
                         onClick = { onLaunch(tile) },
                         onLongPress = { onMenu(tile) },
+                        moving = isMoving,
                         modifier = Modifier
                             .onFocusChanged { if (it.hasFocus) onFocused(tile) }
                             // Stop focus at the dock's ends so Left doesn't jump to the settings button.
@@ -829,6 +831,7 @@ private fun AppsPage(
                         requester = requesters.requesterFor(tile.packageName),
                         onClick = { onLaunch(tile) },
                         onLongPress = { onMenu(tile) },
+                        moving = isMoving,
                         modifier = tileModifier(index).onFocusChanged { if (it.hasFocus) onFocused(tile) },
                     )
                     MoveArrows(

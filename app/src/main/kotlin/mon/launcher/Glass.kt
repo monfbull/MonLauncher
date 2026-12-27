@@ -22,7 +22,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
@@ -129,13 +131,14 @@ private val shadowMasks = object : android.util.LruCache<ShadowKey, ShadowMask>(
     override fun sizeOf(key: ShadowKey, value: ShadowMask) = value.bitmap.allocationByteCount
 }
 
-private data class ShadowKey(val width: Int, val height: Int, val radius: Int, val blur: Int, val dropY: Int)
+/** [spread] makes the shape that's blurred larger than the card on each side, so a glow is strong at the card's edge. */
+private data class ShadowKey(val width: Int, val height: Int, val radius: Int, val blur: Int, val dropY: Int, val spread: Int)
 
 /** An alpha-only image of the shadow, with the card's own area cut out. [margin] pixels on each side. */
 private class ShadowMask(val bitmap: android.graphics.Bitmap, val margin: Int)
 
 private fun renderShadow(key: ShadowKey): ShadowMask {
-    val margin = key.blur * 2 + key.dropY
+    val margin = key.blur * 2 + key.dropY + key.spread
     val bitmap = android.graphics.Bitmap.createBitmap(
         key.width + margin * 2,
         key.height + margin * 2,
@@ -147,18 +150,28 @@ private fun renderShadow(key: ShadowKey): ShadowMask {
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     // BlurMaskFilter rejects a radius of 0.
     paint.maskFilter = android.graphics.BlurMaskFilter(key.blur.coerceAtLeast(1).toFloat(), android.graphics.BlurMaskFilter.Blur.NORMAL)
-    canvas.drawRoundRect(m, m + key.dropY, m + key.width, m + key.height + key.dropY, r, r, paint)
+    val s = key.spread.toFloat()
+    canvas.drawRoundRect(m - s, m + key.dropY - s, m + key.width + s, m + key.height + key.dropY + s, r + s, r + s, paint)
     // Cut the card out, so the shadow doesn't show through translucent tiles.
     val clear = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
     }
-    canvas.drawRoundRect(m, m, m + key.width, m + key.height, r, r, clear)
+    // A glow reaches one pixel over the card, or its smoothed edge would leave a dark seam between them.
+    val over = if (key.spread > 0) 1f else 0f
+    canvas.drawRoundRect(m + over, m + over, m + key.width - over, m + key.height - over, r - over, r - over, clear)
     bitmap.prepareToDraw()
     return ShadowMask(bitmap, margin)
 }
 
-/** A soft black shadow below the card, only outside it. Drawn from a cached image. */
-private fun DrawScope.shadowOutside(radius: CornerRadius, blur: Float, dropY: Float, alpha: Float) {
+/** A soft shadow below the card, or a glow in another [color], only outside it. Drawn from a cached image. */
+private fun DrawScope.shadowOutside(
+    radius: CornerRadius,
+    blur: Float,
+    dropY: Float,
+    alpha: Float,
+    color: Color = Color.Black,
+    spread: Float = 0f,
+) {
     if (alpha <= 0f) return
     val key = ShadowKey(
         size.width.roundToInt(),
@@ -166,13 +179,37 @@ private fun DrawScope.shadowOutside(radius: CornerRadius, blur: Float, dropY: Fl
         radius.x.roundToInt(),
         blur.roundToInt(),
         dropY.roundToInt(),
+        spread.roundToInt(),
     )
     if (key.width <= 0 || key.height <= 0) return
     val mask = shadowMasks.get(key) ?: renderShadow(key).also { shadowMasks.put(key, it) }
-    // An ALPHA_8 image is drawn in the paint's color: black at the given alpha.
+    // An ALPHA_8 image is drawn in the paint's color, at the given alpha.
+    shadowDrawPaint.color = color.toArgb()
     shadowDrawPaint.alpha = (alpha * 255).roundToInt().coerceIn(0, 255)
     drawIntoCanvas {
         it.nativeCanvas.drawBitmap(mask.bitmap, -mask.margin.toFloat(), -mask.margin.toFloat(), shadowDrawPaint)
+    }
+}
+
+/**
+ * Light coming off the focused tile: pale at the tile's edge, then the full color as it fades out. There's no
+ * line, which would look like a border around a white banner. It has to fade out within [DOCK_PADDING].
+ * Goes before the tile's surface, so it's drawn over the shadow. [lit] is read while drawing, see [tileSurface].
+ * Draws nothing when [color] is null. It stays in the modifier chain, so turning it on or off can't move focus.
+ */
+fun Modifier.focusGlow(color: Color?, lit: () -> Float, corner: Dp): Modifier = drawWithCache {
+    if (color == null) return@drawWithCache onDrawWithContent { drawContent() }
+    val radius = CornerRadius(corner.toPx())
+    val pale = lerp(color, Color.White, 0.35f)
+    val wideBlur = 8.5.dp.toPx()
+    val wideSpread = 2.5.dp.toPx()
+    val edgeBlur = 2.7.dp.toPx()
+    val edgeSpread = 1.dp.toPx()
+    onDrawWithContent {
+        drawContent()
+        val lit = lit()
+        shadowOutside(radius, blur = wideBlur, dropY = 0f, alpha = 0.6f * lit, color = color, spread = wideSpread)
+        shadowOutside(radius, blur = edgeBlur, dropY = 0f, alpha = 0.5f * lit, color = pale, spread = edgeSpread)
     }
 }
 

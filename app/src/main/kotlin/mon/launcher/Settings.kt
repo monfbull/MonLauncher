@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -22,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -29,6 +31,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mon.launcher.core.City
 import mon.launcher.core.Release
+
+/** Colors for the glow around the focused app, soft enough to sit with the glass. Saved by name, so the order can change. */
+enum class FocusGlow(val label: String, /** Null means the color of the app's logo. */ val color: Color?) {
+    MatchApp("Match app", null),
+    White("White", Color.White),
+    Blue("Blue", Color(0xFF7DB8FF)),
+    Green("Green", Color(0xFF7FDC9A)),
+    Yellow("Yellow", Color(0xFFFFE08A)),
+    Orange("Orange", Color(0xFFFFBE7A)),
+    Red("Red", Color(0xFFFF8A80)),
+    Pink("Pink", Color(0xFFFFA3C7)),
+    Purple("Purple", Color(0xFFCDA4F7)),
+}
 
 data class LauncherSettings(
     val soundsOn: Boolean = true,
@@ -42,6 +57,8 @@ data class LauncherSettings(
     val weatherCity: City? = null,
     /** Null means follow the TV's region. */
     val fahrenheit: Boolean? = null,
+    /** Null means no glow. */
+    val focusGlow: FocusGlow? = null,
 ) {
     val showsWeather get() = weatherOn && weatherCity != null
 
@@ -61,6 +78,7 @@ class SettingsStore(context: Context) {
         weatherOn = prefs.getBoolean(WEATHER_ON, false),
         weatherCity = loadCity(),
         fahrenheit = if (prefs.contains(FAHRENHEIT)) prefs.getBoolean(FAHRENHEIT, false) else null,
+        focusGlow = prefs.getString(FOCUS_GLOW, null)?.let { name -> FocusGlow.entries.firstOrNull { it.name == name } },
     )
 
     private fun loadCity(): City? {
@@ -80,6 +98,7 @@ class SettingsStore(context: Context) {
             .putBoolean(SOUNDS_ON, settings.soundsOn)
             .putInt(SOUND_VOLUME, settings.soundVolume)
             .putString(WALLPAPER, settings.wallpaper)
+            .putString(FOCUS_GLOW, settings.focusGlow?.name)
             .apply {
                 if (settings.iconPack == null) remove(ICON_PACK) else putString(ICON_PACK, settings.iconPack)
                 putBoolean(WEATHER_ON, settings.weatherOn)
@@ -106,6 +125,7 @@ class SettingsStore(context: Context) {
         const val ICON_PACK = "icon_pack"
         const val WEATHER_ON = "weather_on"
         const val FAHRENHEIT = "fahrenheit"
+        const val FOCUS_GLOW = "focus_glow"
         const val CITY_NAME = "weather_city_name"
         const val CITY_REGION = "weather_city_region"
         const val CITY_COUNTRY = "weather_city_country"
@@ -206,6 +226,21 @@ fun SettingsPanel(
             BasicText("Icon pack", style = PanelText.row)
             BasicText("${iconPackName.orEmpty()}  ›", style = PanelText.value, maxLines = 1)
         }
+        val stepGlow = { step: Int ->
+            val choices = listOf(null) + FocusGlow.entries
+            onChange(settings.copy(focusGlow = choices[(choices.indexOf(settings.focusGlow) + step).mod(choices.size)]))
+        }
+        PanelRow(
+            remember { FocusRequester() },
+            onSelect = { stepGlow(1) },
+            onAdjust = { step ->
+                stepGlow(step)
+                sounds?.stepped()
+            },
+        ) {
+            BasicText("Focus Glow", style = PanelText.row)
+            GlowChoice(settings.focusGlow)
+        }
         // Only when there's something in it.
         if (hiddenCount > 0 || customOrder) {
             PanelRow(remember { FocusRequester() }, onSelect = { showApps = true }) {
@@ -282,6 +317,24 @@ private fun AppsSettingsPanel(
                 BasicText("Sort apps A to Z", style = PanelText.row)
             }
         }
+    }
+}
+
+/** Stands for a color that changes with the app. Ends on the color it starts with, so there's no seam. */
+private val ALL_COLORS = Brush.sweepGradient((FocusGlow.entries.mapNotNull { it.color } - Color.White).let { it + it.first() })
+
+/** The glow's color, as a dot, and its name. */
+@Composable
+private fun GlowChoice(glow: FocusGlow?) {
+    val arrow = PanelText.row.copy(color = Color.White.copy(alpha = 0.5f))
+    Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+        BasicText("‹", style = arrow)
+        if (glow != null) {
+            val dot = RoundedCornerShape(50)
+            Box(Modifier.size(12.dp).then(glow.color?.let { Modifier.background(it, dot) } ?: Modifier.background(ALL_COLORS, dot)))
+        }
+        BasicText(glow?.label ?: "Off", style = PanelText.value)
+        BasicText("›", style = arrow)
     }
 }
 

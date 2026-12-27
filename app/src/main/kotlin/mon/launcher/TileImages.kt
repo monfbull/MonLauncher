@@ -1,25 +1,57 @@
 package mon.launcher
 
+import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mon.launcher.core.Logo
 import mon.launcher.core.PixelSize
 import mon.launcher.core.Tile
+import mon.launcher.core.accentColor
 import kotlin.math.ceil
 
 /** [fill] images (banners) cover the whole tile. Others get padding. */
-class TileArt(val image: ImageBitmap, val fill: Boolean)
+class TileArt(val image: ImageBitmap, val fill: Boolean, private var sample: PixelSample?) {
+    /** The logo's color, for the glow around the focused app. Null until it's been worked out, just after the picture shows. */
+    var accent by mutableStateOf<Color?>(null)
+        private set
+
+    suspend fun findAccent(on: CoroutineDispatcher) {
+        val from = sample ?: return
+        sample = null
+        accent = withContext(on) { Color(accentColor(from.pixels, from.width, from.height)) }
+    }
+}
+
+/** Every second pixel of a picture: plenty to find its [TileArt.accent], in a quarter of the time. */
+class PixelSample(bitmap: Bitmap) {
+    val width = bitmap.width / 2
+    val height = bitmap.height / 2
+    val pixels = IntArray(bitmap.width * bitmap.height).let { all ->
+        bitmap.getPixels(all, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        IntArray(width * height) { all[it / width * 2 * bitmap.width + it % width * 2] }
+    }
+}
+
+/** The sample is taken first: a [drawOnly] picture can't be read back. */
+private fun tileArt(bitmap: Bitmap, fill: Boolean): TileArt {
+    val sample = PixelSample(bitmap)
+    return TileArt(bitmap.drawOnly().asImageBitmap(), fill, sample)
+}
 
 /**
  * The pixel sizes tile art is reduced to before it's cached: what the grid tile (the larger tile)
@@ -50,6 +82,9 @@ class TileImages(
     private val cache = object : LruCache<String, TileArt>(CACHE_KB) {
         override fun sizeOf(key: String, value: TileArt) = value.image.asAndroidBitmap().allocationByteCount / 1024
     }
+
+    /** One at a time, so a cold start keeps the other cores for loading pictures. */
+    private val accents = Dispatchers.Default.limitedParallelism(1)
 
     /** Tiles with no picture at all, so they aren't loaded again each time they come on screen. */
     private val noArt = HashSet<String>()
@@ -117,8 +152,8 @@ class TileImages(
         val art = withContext(Dispatchers.IO) {
             runCatching {
                 val logo = (tile.logo as? Logo.Asset)?.let { asset -> pack?.let { iconPacks.load(it, asset.name, sizes.onCard) } }
-                fun onCard(bitmap: android.graphics.Bitmap?) = bitmap?.let { TileArt(it.drawOnly().asImageBitmap(), fill = false) }
-                fun banner() = apps.banner(tile.packageName, sizes.fill)?.let { TileArt(it.drawOnly().asImageBitmap(), fill = true) }
+                fun onCard(bitmap: Bitmap?) = bitmap?.let { tileArt(it, fill = false) }
+                fun banner() = apps.banner(tile.packageName, sizes.fill)?.let { tileArt(it, fill = true) }
                 if (pack != null) {
                     onCard(logo) ?: onCard(apps.iconArtwork(tile.packageName, sizes.onCard, transparentOnly = true)) ?: banner()
                         ?: onCard(apps.iconArtwork(tile.packageName, sizes.onCard))
@@ -127,6 +162,8 @@ class TileImages(
                 }
             }.onFailure { logProblem("Couldn't load tile picture for ${tile.packageName}", it) }.getOrNull()
         } ?: return null.also { noArt += key }
+        // Not waited for, so it can't hold up the picture.
+        scope.launch { art.findAccent(accents) }
         return art.also { it.image.prepareToDraw(); cache.put(key, it) }
     }
 

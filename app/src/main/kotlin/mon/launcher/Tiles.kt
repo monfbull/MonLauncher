@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +62,9 @@ const val FOCUS_GROWTH = 0.10f
 const val ART_PAD_X = 0.15f
 const val ART_PAD_Y = 0.2f
 
+/** The glow around the focused app, picked in Settings. Null when it's off. */
+val LocalFocusGlow = staticCompositionLocalOf<FocusGlow?> { null }
+
 @Composable
 fun AppTile(
     tile: Tile,
@@ -70,6 +74,8 @@ fun AppTile(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The app is being moved: the glow goes away, as the lift and the arrows show which app it is. */
+    moving: Boolean = false,
 ) {
     // Null while loading. Loads again when the app changes (an update can bring a new banner).
     val shown by produceState(
@@ -77,7 +83,11 @@ fun AppTile(
         tile,
         images.changes,
     ) { value = Shown(images.get(tile)) }
-    FocusableTile(size, requester, onClick, onLongPress, modifier, opensApp = true) {
+    val glow = LocalFocusGlow.current?.takeIf { !moving }?.let { choice ->
+        // White for an app with no picture. Null until the picture's color is known.
+        choice.color ?: shown?.let { if (it.art == null) Color.White else it.art.accent }
+    }
+    FocusableTile(size, requester, onClick, onLongPress, modifier, opensApp = true, glow = glow) {
         shown?.let { TileContent(tile, it.art, size) }
     }
 }
@@ -173,6 +183,7 @@ fun SettingsButton(
     FocusableTile(
         SETTINGS_BUTTON, requester, { onClick() }, onLongPress = {}, modifier,
         corner = corner,
+        glow = LocalFocusGlow.current?.let { it.color ?: Color.White },
         surface = { lit -> buttonGlass(backdrop, screen, lit, corner) },
     ) {
         Image(painterResource(R.drawable.ic_settings), "Settings", Modifier.size(26.dp), alpha = 0.9f)
@@ -203,6 +214,8 @@ private fun FocusableTile(
     modifier: Modifier = Modifier,
     corner: Dp = TILE_CORNER,
     opensApp: Boolean = false,
+    /** The color of the glow when focused. Null for no glow. */
+    glow: Color? = null,
     /** [lit] gives 0 (not focused) to 1 (focused). Read it only while drawing, so animating doesn't recompose. */
     surface: Modifier.(lit: () -> Float) -> Modifier = { lit -> tileSurface(lit, corner) },
     content: @Composable BoxScope.() -> Unit,
@@ -229,6 +242,7 @@ private fun FocusableTile(
                 scaleX = scale
                 scaleY = scale
             }
+            .focusGlow(glow, lit, corner)
             .surface(lit)
             .focusRequester(requester)
             .onFocusChanged {
