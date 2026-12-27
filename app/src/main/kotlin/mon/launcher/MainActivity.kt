@@ -394,10 +394,11 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val pack = iconPacks.effective(settings.iconPack)
             val (installed, catalog) = withContext(Dispatchers.IO) { apps.installed() to iconPacks.catalog(pack) }
-            images.pack = pack
             // Reconcile against the current state so changes made during the query aren't lost.
             val reconciled = home?.reconcile(installed, catalog) ?: return@launch
             val gone = withContext(Dispatchers.IO) { uninstalled(reconciled) }
+            // Together with the new tiles, so each one loads its picture once, for the new pack.
+            images.pack = pack
             home?.let { update(it.reconcile(installed, catalog).forget(gone)) }
         }
     }

@@ -89,17 +89,18 @@ class TileImages(
     /** Tiles with no picture at all, so they aren't loaded again each time they come on screen. */
     private val noArt = HashSet<String>()
 
-    /** Goes up when pictures are dropped because an app changed. Tiles load again when it does. */
+    /** Goes up when pictures are dropped because an app or the icon pack changed. Tiles load again when it does. */
     var changes by mutableIntStateOf(0)
         private set
 
     var pack: String? = null
         set(value) {
-            if (value != field) {
-                cache.evictAll()
-                noArt.clear()
-            }
+            if (value == field) return
             field = value
+            cache.evictAll()
+            noArt.clear()
+            // A tile the pack has no logo for is the same before and after, so it wouldn't load again by itself.
+            changes++
         }
 
     /** Lets tiles draw on their first frame. */
